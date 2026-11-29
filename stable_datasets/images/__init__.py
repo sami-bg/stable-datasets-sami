@@ -15,6 +15,7 @@ from .caltech101_silhouettes import Caltech101Silhouettes
 from .caltech256 import Caltech256
 from .cars3d import Cars3D
 from .cars196 import Cars196
+from .cassava import Cassava
 from .cct20 import CCT20
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
@@ -131,6 +132,7 @@ __all__ = [
     "Caltech256",
     "Cars196",
     "Cars3D",
+    "Cassava",
     "CCT20",
     "CIFAR10",
     "CIFAR10_1",
