@@ -77,7 +77,7 @@ def test_whole_views_match_viewbuilder(size, scale):
     p = draw_views(B, H, W, views=2, size=size, scale=scale, jitter=(0.4, 0.4, 0.2), jitter_p=1.0, gray_p=0.3)
     ref = crops(c, p)
     bri = (ref * p.jitter[:, 0, None, None, None, None]).clamp(0, 1)
-    ref = (jitter(ref, p.jitter, bri.mean(dim=(-3, -2, -1), keepdim=True)) - MEAN_) / STD_
+    ref = (jitter(ref, p.jitter, lum(bri).mean(dim=(-2, -1), keepdim=True)) - MEAN_) / STD_
     got = view_frames(c, p)
     assert (got - ref).abs().max() < 2e-4
 
@@ -104,12 +104,14 @@ def test_kept_patches_pivot_on_the_kept_patches(pivot):
     idx = kept(rows, T * 36, T * 2)
     x = torch.take_along_dim(patchify(crops(c, p)), idx[..., None], dim=1)  # (rows, S, 768) in [0, 1]
     bri = (x * p.jitter[:, 0, None, None]).clamp(0, 1)
+    bri_rgb = bri.view(rows, -1, 3, 256)
+    bri_lum = 0.299 * bri_rgb[:, :, 0] + 0.587 * bri_rgb[:, :, 1] + 0.114 * bri_rgb[:, :, 2]  # (rows, S, 256)
     t = idx // 36
     if pivot == "view":
-        mu = bri.mean(dim=(1, 2))[:, None, None]
+        mu = bri_lum.mean(dim=(1, 2))[:, None, None]
     else:
-        per = torch.zeros(rows, T, device="cuda").scatter_add_(1, t, bri.sum(-1))
-        cnt = torch.zeros(rows, T, device="cuda").scatter_add_(1, t, torch.full_like(t, 768, dtype=torch.float))
+        per = torch.zeros(rows, T, device="cuda").scatter_add_(1, t, bri_lum.sum(-1))
+        cnt = torch.zeros(rows, T, device="cuda").scatter_add_(1, t, torch.full_like(t, 256, dtype=torch.float))
         mu = torch.take_along_dim(per / cnt.clamp(min=1), t, dim=1)[..., None]
     # jitter on (rows, S, 3, 256) so lum mixes channels as ViewBuilder does
     y = jitter(x.view(rows, -1, 3, 256).transpose(1, 2), p.jitter, mu.view(rows, 1, -1, 1)).transpose(1, 2)

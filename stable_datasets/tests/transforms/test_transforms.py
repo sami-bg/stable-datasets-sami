@@ -127,6 +127,34 @@ def test_jitter_and_gray():
     assert torch.equal(y[0], y[1]) and torch.equal(y[1], y[2])
 
 
+def test_contrast_uses_luma_mean():
+    """Contrast adjustment must pivot on the grayscale luma mean, not the unweighted RGB channel average."""
+    from torchvision.transforms.functional import adjust_contrast
+
+    # Pure green image: unweighted RGB mean = 1/3 ≈ 0.3333, Rec.601 luma mean = 0.587.
+    green = torch.zeros((3, 8, 8), dtype=torch.float32)
+    green[1] = 1.0
+    op = ColorJitter(brightness=0.0, contrast=0.5, saturation=0.0, p=1.0, gray_p=0.0)
+    params = {"jitter": np.array([[1.0, 0.0, 1.0, 0.0]], dtype=np.float64)}
+    out = op.apply(green, params, 0)
+    # With contrast factor = 0, every pixel collapses to the pivot mean mu.
+    assert torch.allclose(out, torch.full_like(green, 0.587), atol=1e-6)
+    assert not torch.allclose(out, torch.full_like(green, 1.0 / 3.0), atol=1e-2)
+
+    # Matches torchvision.transforms.functional.adjust_contrast on an arbitrary RGB image.
+    rgb = images(1, seed=42)[0].float() / 255.0
+    for factor in (0.0, 0.5, 1.4):
+        p = {"jitter": np.array([[1.0, factor, 1.0, 0.0]], dtype=np.float64)}
+        got = op.apply(rgb, p, 0)
+        want = adjust_contrast(rgb, factor)
+        assert torch.allclose(got, want, atol=1e-3), f"factor={factor}, max diff={(got - want).abs().max()}"
+
+    # Grayscale 1-channel input still works cleanly.
+    gray1 = torch.linspace(0.0, 1.0, 16, dtype=torch.float32).reshape(1, 4, 4)
+    got1 = op.apply(gray1, {"jitter": np.array([[1.0, 0.0, 1.0, 0.0]], dtype=np.float64)}, 0)
+    assert torch.allclose(got1, torch.full_like(gray1, 0.5), atol=1e-6)
+
+
 def test_whole_input_chains():
     xs = images(2)
     chain = Chain(Flip(p=1.0), RandomResizedCrop(32))

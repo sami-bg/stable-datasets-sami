@@ -194,14 +194,16 @@ if triton is not None:
         z = tl.dot(ry - hi, win, z, input_precision="tf32")  # (16, KK)
         rx = _roi_rows(px - c0.to(tl.float32) - 0.5, bw / 16, tl.where(fl, 15.0 - a, a), KK, SR)  # (16, KK)
         p = tl.dot(z, tl.trans(rx), input_precision="tf32x3") * (1.0 / 255.0)  # (16, 16)
-        if JITTER:  # brightness; contrast etc. in _jitter_kernel, around the pivot group's mean
+        if JITTER:  # brightness; contrast etc. in _jitter_kernel, around the pivot group's luma mean
             p = tl.minimum(tl.maximum(p * tl.load(jit + row * 4), 0.0), 1.0)
             if PIVOT_FRAME:
                 grp = row * T + t
             else:
                 grp = row
-            tl.atomic_add(gsum + grp * 2, tl.sum(p))
-            tl.atomic_add(gsum + grp * 2 + 1, 256.0)  # the group's element count (kept patches per frame vary)
+            lw = tl.where(ch == 0, 0.299, tl.where(ch == 1, 0.587, 0.114))
+            tl.atomic_add(gsum + grp * 2, tl.sum(p) * lw)
+            if ch == 0:
+                tl.atomic_add(gsum + grp * 2 + 1, 256.0)  # pixel count (kept patches per frame vary)
         else:
             mu = tl.where(ch == 0, mean0, tl.where(ch == 1, mean1, mean2))
             sd = tl.where(ch == 0, std0, tl.where(ch == 1, std1, std2))
