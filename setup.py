@@ -1,14 +1,14 @@
-"""Builds framestore's C helpers (stable_datasets/framestore/csrc) into the wheel; everything else is in pyproject.toml.
+"""Builds native C helpers (``sources/csrc`` and ``codecs/csrc``) into the wheel; everything else is in pyproject.toml.
 
-They are plain shared libraries loaded with ctypes (framestore/_native.py), not Python extension modules, so a wheel
-does not depend on the Python version: one per platform, tagged py3-none-<platform>. Each is stamped with the hash of
-its source, and _native.load uses it only if that still matches (an editable install whose C changed compiles the
-new source instead). Both are optional: where they cannot be built (no compiler, no libjpeg headers), installing
-still works, and framestore compiles them on first use or runs its slower fallbacks. FRAMESTORE_REQUIRE_HELPERS=1
-(the release wheels) makes a failed build an error.
+They are plain shared libraries loaded with ctypes (``stable_datasets._native``), not Python extension modules, so a
+wheel does not depend on the Python version: one per platform, tagged ``py3-none-<platform>``. Each is stamped with
+the hash of its source, and ``_native.load`` uses it only if that still matches (an editable install whose C changed
+compiles the new source instead). Both are optional: where they cannot be built (no compiler, no libjpeg headers),
+installing still works, and ``_native.load`` compiles them on first use or falls back. ``SDS_REQUIRE_HELPERS=1`` (the
+release wheels) makes a failed build an error.
 
-libjpeg-turbo: FRAMESTORE_LIBJPEG=<prefix> links <prefix>/lib/libjpeg.a in statically (the release wheels, see
-.github/scripts/build_libjpeg.sh); otherwise the system's libjpeg is linked dynamically.
+libjpeg-turbo: ``SDS_LIBJPEG=<prefix>`` links ``<prefix>/lib/libjpeg.a`` in statically (the release wheels, see
+``.github/scripts/build_libjpeg.sh``); otherwise the system's libjpeg is linked dynamically.
 """
 
 import hashlib
@@ -19,16 +19,13 @@ from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.build_ext import build_ext
 
 
-CSRC = os.path.join("stable_datasets", "framestore", "csrc")
-
-
-def helper(name, jpeg=False):
-    src = os.path.join(CSRC, f"{name}.c")
+def helper(package, name, jpeg=False):
+    src = os.path.join("stable_datasets", package, "csrc", f"{name}.c")
     with open(src, "rb") as f:
         key = hashlib.sha1(f.read()).hexdigest()[:12]  # _native.source_key
     kw = {}
     if jpeg:
-        prefix = os.environ.get("FRAMESTORE_LIBJPEG")
+        prefix = os.environ.get("SDS_LIBJPEG")
         if prefix:
             kw = {"include_dirs": [f"{prefix}/include"], "extra_objects": [f"{prefix}/lib/libjpeg.a"]}
         else:
@@ -39,11 +36,11 @@ def helper(name, jpeg=False):
                 "library_dirs": [f"{p}/lib" for p in dirs],
             }
     return Extension(
-        f"stable_datasets.framestore._{name}",
+        f"stable_datasets.{package}._{name}",
         [src],
-        define_macros=[("FRAMESTORE_KEY", f'"{key}"')],
+        define_macros=[("SDS_NATIVE_KEY", f'"{key}"')],
         extra_compile_args=["-O2"],
-        optional=not os.environ.get("FRAMESTORE_REQUIRE_HELPERS"),  # release wheels must have them
+        optional=not os.environ.get("SDS_REQUIRE_HELPERS"),  # release wheels must have them
         **kw,
     )
 
@@ -66,6 +63,8 @@ class PlatformWheel(bdist_wheel):
 
 
 setup(
-    ext_modules=[] if os.name == "nt" else [helper("pread_many"), helper("jpeg_restart", jpeg=True)],
+    ext_modules=[]
+    if os.name == "nt"
+    else [helper("sources", "pread_many"), helper("codecs", "jpeg_restart", jpeg=True)],
     cmdclass={"build_ext": BuildHelpers, "bdist_wheel": PlatformWheel},
 )

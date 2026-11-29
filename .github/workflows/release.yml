@@ -14,7 +14,7 @@ on:
   # by hand: build and check the wheels and the sdist without publishing
   workflow_dispatch:
 jobs:
-  # One wheel per platform: framestore's C helpers, libjpeg-turbo linked in, do not depend on the Python version
+  # One wheel per platform: the C helpers, libjpeg-turbo linked in, do not depend on the Python version
   # (setup.py; [tool.cibuildwheel] in pyproject.toml). Each is installed without its dependencies and checked.
   wheels:
     name: Wheel (${{ matrix.os }})
@@ -41,7 +41,7 @@ jobs:
           name: wheel-${{ matrix.os }}
           path: dist/*.whl
 
-  # Every other platform installs from the sdist: the helpers are built if they can be, else framestore compiles
+  # Every other platform installs from the sdist: the helpers are built if they can be, else _native compiles
   # them on first use or falls back.
   sdist:
     name: Source distribution

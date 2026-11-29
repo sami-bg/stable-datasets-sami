@@ -53,7 +53,7 @@ def test_cache_keys_are_unchanged(features, expected):
 def test_builtin_layouts_resolve_by_name():
     assert layout_class("lance-rows") is RowStorage
     assert layout_class("lance-video-frames") is VideoFramesStorage
-    assert layout_class("framestore-video") is VideoStorage
+    assert layout_class("video-store") is VideoStorage
     with pytest.raises(KeyError):
         layout_class("no-such-layout")
 

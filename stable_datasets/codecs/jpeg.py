@@ -1,7 +1,7 @@
 """Restart-coded JPEG (a restart marker after every MCU): each MCU is a unit that decodes alone.
 
-Per-record meta: h, w, mcu_h, mcu_w (from framestore.codec.probe) and, to address units, sos_end (where the scan's
-data starts, from the start of the record's JPEG) with the MCU segment lengths (framestore.codec.segment_lengths).
+Per-record meta: h, w, mcu_h, mcu_w (from codecs.jpeg_restart.probe) and, to address units, sos_end (where the scan's
+data starts, from the start of the record's JPEG) with the MCU segment lengths (codecs.jpeg_restart.segment_lengths).
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ class RestartJpeg:
     def decode_units(header, pieces, ids, meta_row, box) -> np.ndarray:
         """``box`` (y0, x0, y1, x1) of a record from its header bytes and the MCU segments ``ids`` covers (bytes
         each, in the order of ids): the reference decode of fetched units."""
-        from ..framestore.gpu_jpeg import color_np, decode_mcus_np, idct_np
-        from ..framestore.gpu_jpeg import header as parse
+        from ..fast.gpu_jpeg import color_np, decode_mcus_np, idct_np
+        from ..fast.gpu_jpeg import header as parse
 
         head = np.asarray(header, np.uint8)
         hdr = parse(head.tobytes() + b"\xff\xd9")
@@ -75,8 +75,8 @@ class RestartJpeg:
     @staticmethod
     def decode_region(jpeg, seg_len, box) -> np.ndarray:
         """Only the MCUs under ``box = (y0, x0, y1, x1)``, decoded and cropped to it: the reference for partial
-        decoding (framestore.gpu_jpeg's numpy path; libjpeg-turbo's pixels with plain chroma upsampling)."""
-        from ..framestore.gpu_jpeg import color_np, decode_mcus_np, header, idct_np, mcu_offsets
+        decoding (fast.gpu_jpeg's numpy path; libjpeg-turbo's pixels with plain chroma upsampling)."""
+        from ..fast.gpu_jpeg import color_np, decode_mcus_np, header, idct_np, mcu_offsets
 
         data = np.asarray(jpeg, np.uint8)
         hdr = header(data)

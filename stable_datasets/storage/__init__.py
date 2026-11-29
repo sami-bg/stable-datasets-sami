@@ -4,7 +4,7 @@
     ds = SomethingSomethingV2(split="train", storage=VideoStorage(fps=7.5, short_edge=256))
 
 Layouts: ``RowStorage`` (one Lance row per example, the default), ``VideoFramesStorage`` (one WebP frame per
-row) and ``VideoStorage`` (a framestore store of MP4s or JPEG frames). A new layout subclasses ``Storage`` and
+row) and ``VideoStorage`` (a store of MP4s or JPEG frames). A new layout subclasses ``Storage`` and
 registers with ``register_layout``.
 """
 

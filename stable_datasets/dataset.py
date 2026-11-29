@@ -574,8 +574,7 @@ class StableDataset:
         return self._shallow_copy(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
 
     def loader(self, batch_size: int, **kwargs):
-        """A batch loader over this dataset, from its storage (stable_datasets.storage). For a framestore video
-        store (``storage="mp4" | "jpeg"``) it is a SharedClipLoader of clips on the GPU: see VideoStorage.loader."""
+        """A batch loader over this dataset, from its storage (``stable_datasets.storage``)."""
         return self.storage.loader(self, batch_size, **kwargs)
 
     def make_sampler(self, kind: str = "shard_shuffle", **kwargs):

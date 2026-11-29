@@ -99,7 +99,7 @@ class RandomResizedCrop(Op):
     """A box of random area (``scale`` of the input's) and aspect ratio (``ratio``), resampled to ``size`` x
     ``size`` by roi_align (aligned, the mean of sampling_ratio^2 bilinear samples per output pixel), output float in
     [0, 1] from uint8 input. The draw is LeVJEPA's ViewBuilder.crop (no rejection: sides clamped to the input),
-    which framestore.views fuses with the ops after it. From only its region, the output equals the whole
+    which fast.views fuses with the ops after it. From only its region, the output equals the whole
     input's to float rounding (about 1e-6): roi_align's sample positions are computed from region coordinates."""
 
     size: int = 224

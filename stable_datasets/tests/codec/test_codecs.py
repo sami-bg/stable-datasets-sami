@@ -87,7 +87,7 @@ def test_chunks_missing_chunk_and_bad_chunk_shape():
 def jpegs():
     pytest.importorskip("numba")
     pytest.importorskip("PIL")
-    from stable_datasets.tests.framestore.test_gpu_jpeg import CASES, frames, restart_coded
+    from stable_datasets.tests.fast.test_gpu_jpeg import CASES, frames, restart_coded
 
     out = {}
     for name, save in CASES.items():
@@ -98,7 +98,7 @@ def jpegs():
 
 
 def _full(j, seg):
-    from stable_datasets.framestore.gpu_jpeg import (
+    from stable_datasets.fast.gpu_jpeg import (
         color_np,
         decode_mcus_np,
         frames_from_mcus,
@@ -127,8 +127,8 @@ def test_jpeg_region_decode_equals_the_whole_frames_crop(jpegs):
 
 
 def test_jpeg_cover_and_unit_ranges_address_the_mcus(jpegs):
-    from stable_datasets.framestore import codec as fcodec
-    from stable_datasets.framestore.gpu_jpeg import header, mcu_offsets
+    from stable_datasets.codecs import jpeg_restart as fcodec
+    from stable_datasets.fast.gpu_jpeg import header, mcu_offsets
 
     frames_ = jpegs["4:2:0 q90"] + jpegs["gray q90"]
     buf = np.concatenate([j for j, _ in frames_])
@@ -169,7 +169,7 @@ def test_jpeg_whole_decode(jpegs):
 
 
 def test_jpeg_decode_from_fetched_units_only(jpegs):
-    from stable_datasets.framestore import codec as fcodec
+    from stable_datasets.codecs import jpeg_restart as fcodec
 
     for name in ("4:2:0 q90", "4:2:2 q90", "gray q90"):
         j, seg = jpegs[name][0]

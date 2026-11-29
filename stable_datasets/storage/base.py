@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 _BUILTIN = {
     "lance-rows": "stable_datasets.storage.rows:RowStorage",
     "lance-video-frames": "stable_datasets.storage.video_frames:VideoFramesStorage",
-    "framestore-video": "stable_datasets.storage.video:VideoStorage",
+    "video-store": "stable_datasets.storage.video:VideoStorage",
 }
 _LAYOUTS: dict[str, type[Storage]] = {}
 

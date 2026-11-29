@@ -1,4 +1,4 @@
-"""Byte ranges of local files, read with pread from a pool of threads (C loop: framestore.preads)."""
+"""Byte ranges of local files, read with pread from a pool of threads (C loop: sources.preads)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ class LocalSource:
 
     def _open(self):
         if self._pid != os.getpid():
-            from ..framestore.preads import PreadMany
+            from .preads import PreadMany
 
             flags = os.O_RDONLY | (os.O_DIRECT if self.direct else 0)
             self._fds = np.array([os.open(f, flags) for f in self.files], np.int64)

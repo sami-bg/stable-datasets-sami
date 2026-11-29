@@ -152,13 +152,13 @@ def test_draws_are_reproducible_and_signatures_name_settings():
 
 @pytest.mark.gpu
 def test_the_fused_view_kernel_takes_the_same_parameters():
-    """framestore.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
+    """fast.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")
     pytest.importorskip("triton")
     import math
 
-    from stable_datasets.framestore.views import Views, view_frames
+    from stable_datasets.fast.views import Views, view_frames
 
     B, T, H, W = 3, 4, 128, 160
     g = torch.Generator(device="cuda").manual_seed(0)

@@ -226,7 +226,7 @@ def write_lance_video_frames_cache(
         if workers:
             n_workers = int(workers)
         else:  # the CPUs this process may use (os.cpu_count() is the host's, inside a container)
-            from ..framestore._native import usable_cpus
+            from .._native import usable_cpus
 
             n_workers = usable_cpus()
         video_records: list[dict] = []

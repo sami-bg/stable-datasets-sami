@@ -35,7 +35,8 @@ dynamic = ["version"]
 packages = { find = { include = ["stable_datasets*"] } }
 
 [tool.setuptools.package-data]
-"stable_datasets.framestore" = ["csrc/*.c"]
+"stable_datasets.codecs" = ["csrc/*.c"]
+"stable_datasets.sources" = ["csrc/*.c"]
 
 [tool.setuptools.dynamic]
 version = {attr = "stable_datasets.__version__"}
@@ -48,8 +49,8 @@ torch = ["torch"]
 # Video decoding and Video(storage="frames") caches
 video = ["opencv-python-headless", "torch", "torchcodec"]
 
-# JPEG frame stores with partial decoding (stable_datasets.framestore); the GPU loaders need torchvision with CUDA
-framestore = ["numba", "simplejpeg", "torchvision"]
+# Fast JPEG/H.264 codecs and GPU view kernels (stable_datasets.codecs, stable_datasets.fast)
+fast = ["numba", "simplejpeg", "torchvision"]
 
 # Chunked N-D arrays compressed with zstd (stable_datasets.codecs.chunks)
 chunks = ["zstandard"]
@@ -76,7 +77,7 @@ dev = [
     "pytest-cov",
     "pytest-rich",
     "pytest-split",
-    "hypothesis",  # framestore's fuzz and property tests
+    "hypothesis",  # codec and storage fuzz/property tests
     "codecov",
     "pre-commit",
     "ruff",
@@ -180,11 +181,9 @@ extend-safe-fixes = ["UP006"]
 [tool.ruff.lint.per-file-ignores]
 # Only dataset builders are required to have docstrings for now.
 "!stable_datasets/{images,timeseries,video,tabular}/*.py" = ["D101", "D102", "D103"]
-# Arrow is a Lance dependency: only the storage layer (backends, cache writers, the feature -> Arrow type map, the
-# Lance writers of framestore and the pyarrow.fs JSON helpers) imports it.
+# Arrow is a Lance dependency: only the storage layer (backends, storage, features, schema, and URI helpers) imports it.
 "stable_datasets/{backends,storage,features}/*.py" = ["TID251"]
 "stable_datasets/{schema,_uri}.py" = ["TID251"]
-"stable_datasets/framestore/{build,convert,store}.py" = ["TID251"]
 "stable_datasets/tests/**/*.py" = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
@@ -214,13 +213,13 @@ line-ending = "auto"
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-# Release wheels (.github/workflows/release.yml): framestore's C helpers with libjpeg-turbo linked in statically. They
+# Release wheels (.github/workflows/release.yml): native C helpers with libjpeg-turbo linked in statically. They
 # do not depend on the Python version (py3-none-<platform>, setup.py), so one interpreter builds each platform's wheel.
 [tool.cibuildwheel]
 build = "cp312-*"
 skip = "*-musllinux_*"
 before-all = "bash .github/scripts/build_libjpeg.sh /tmp/libjpeg"
-environment = { FRAMESTORE_LIBJPEG = "/tmp/libjpeg", FRAMESTORE_REQUIRE_HELPERS = "1" }
+environment = { SDS_LIBJPEG = "/tmp/libjpeg", SDS_REQUIRE_HELPERS = "1" }
 
 [tool.cibuildwheel.macos]
-environment = { FRAMESTORE_LIBJPEG = "/tmp/libjpeg", FRAMESTORE_REQUIRE_HELPERS = "1", MACOSX_DEPLOYMENT_TARGET = "11.0" }
+environment = { SDS_LIBJPEG = "/tmp/libjpeg", SDS_REQUIRE_HELPERS = "1", MACOSX_DEPLOYMENT_TARGET = "11.0" }

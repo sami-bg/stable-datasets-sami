@@ -1,4 +1,4 @@
-"""storage=: a builder's video column stored as a framestore store (MP4 or JPEG), its samples clip windows.
+"""storage=: a builder's video column stored as a video store (MP4 or JPEG), its samples clip windows.
 
 pytest stable_datasets/tests/video/test_video_storage.py      (needs ffmpeg and torchcodec)
 """
@@ -88,7 +88,7 @@ def test_storage_is_part_of_the_cache_key(tmp_path):
 
 
 def test_store_window_matches_the_store(tmp_path):
-    from stable_datasets.framestore.mp4 import Mp4Store
+    from stable_datasets.storage._mp4_store import Mp4Store
 
     ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96)).set_video_decode(
         num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC"

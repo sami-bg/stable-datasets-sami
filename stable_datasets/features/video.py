@@ -83,7 +83,7 @@ class VideoRef:
 class Video(FeatureType):
     """Video feature with validated path, bytes, or specialized frame storage.
 
-    storage: "path" or "bytes" (the source files), "frames" (WebP frames in Lance), or a framestore store: "mp4" or
+    storage: "path" or "bytes" (the source files), "frames" (WebP frames in Lance), or a video store: "mp4" or
     "jpeg" (settings: a VideoStorage; see it for which to choose). A builder's ``storage=`` argument turns its
     video column into a store.
     """
@@ -136,7 +136,7 @@ class Video(FeatureType):
         if self.storage == "frames":
             raise NotImplementedError("Video(storage='frames') uses the specialized Lance video-frames layout.")
         if self.storage in self.STORES:
-            raise NotImplementedError(f"Video(storage={self.storage!r}) is written by framestore.build_store.")
+            raise NotImplementedError(f"Video(storage={self.storage!r}) is written by VideoStorage.")
         if self.storage == "path":
             path, checksum = self._coerce_path_value(value)
             return self._encode_path(path, checksum=checksum, cache_dir=cache_dir)
@@ -279,11 +279,11 @@ def _open_store(uri: str, fmt: str):
     key = (os.getpid(), uri)
     if key not in _STORES:
         if fmt == "mp4":
-            from ..framestore.mp4 import Mp4Store
+            from ..storage._mp4_store import Mp4Store
 
             _STORES[key] = Mp4Store(uri)
         else:
-            from ..framestore.store import FrameStore
+            from ..storage._frame_store import FrameStore
 
             _STORES[key] = FrameStore(uri, index=True)
     return _STORES[key]
@@ -296,7 +296,7 @@ def decode_store_window(ref) -> np.ndarray:
     video, start, n, stride = (int(ref[k]) for k in ("video", "start", "frames", "stride"))
     if ref["format"] == "mp4":
         return store.decode(video, start, n)
-    from ..framestore.decoders import decode_resized
+    from ..codecs.decoders import decode_resized
 
     rows = int(store.ep_start[video]) + start + stride * np.arange(n)
     fid, pos, size, h, w = store.descriptors(rows)
