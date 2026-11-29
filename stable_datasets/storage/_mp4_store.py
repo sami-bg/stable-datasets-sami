@@ -79,9 +79,7 @@ def video_format(schema):
         return None
     m = json.loads(meta)
     if m["format"] > VIDEO_FORMAT:
-        raise ValueError(
-            f"video store format {m['format']} is newer than this version reads: upgrade stable_datasets"
-        )
+        raise ValueError(f"video store format {m['format']} is newer than this version reads: upgrade stable_datasets")
     return m
 
 

@@ -216,7 +216,9 @@ class ColorJitter(Op):
         if j[0] != 1:
             x = (x * float(j[0])).clamp(0, 1)
         if j[1] != 1:
-            mu = lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
+            mu = (
+                lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
+            )
             x = ((x - mu) * float(j[1]) + mu).clamp(0, 1)
         if j[2] != 1:
             lu = lum(x)

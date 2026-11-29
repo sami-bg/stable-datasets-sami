@@ -108,8 +108,6 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
             assert np.asarray(sample["image"]).dtype == np.uint8
             assert min(sample["image"].size) > 0
             assert ds.with_format("raw")[index]["image"] == archive.read(members[sample["image_id"]])
-    assert not set(datasets["train"].column("image_id")) & set(
-        datasets["test"].column("image_id")
-    )
+    assert not set(datasets["train"].column("image_id")) & set(datasets["test"].column("image_id"))
     reopened = ISIC2016(split=split, download_dir=root / "downloads", processed_cache_dir=root / "processed")
     assert reopened.with_format("raw")[0] == ds.with_format("raw")[0]

@@ -744,9 +744,7 @@ def decode_buffer(buf, off, device="cuda", stream=None, prof=None):
         rst = rst[rst >= torch.from_numpy(sos).to(device)[f]]  # markers in the scans, not in a header's bytes
         starts = torch.sort(torch.cat([torch.from_numpy(sos).to(device), rst])).values
         if len(starts) != int(nm.sum()):
-            raise ValueError(
-                "frames without a restart marker after every MCU: convert the store first"
-            )
+            raise ValueError("frames without a restart marker after every MCU: convert the store first")
         mark("MCU starts (restart markers)")
         first = np.concatenate(([0], np.cumsum(nm)))
         keys = _table_keys(host, off, sos)

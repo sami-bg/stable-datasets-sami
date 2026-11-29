@@ -140,9 +140,7 @@ class ESC50(BaseDatasetBuilder):
     def _iter_examples(self, data_path):
         with zipfile.ZipFile(data_path) as archive:
             wav_members = {
-                PurePosixPath(name).name: name
-                for name in archive.namelist()
-                if name.lower().endswith(".wav")
+                PurePosixPath(name).name: name for name in archive.namelist() if name.lower().endswith(".wav")
             }
             with archive.open("ESC-50-master/meta/esc50.csv") as handle:
                 reader = csv.DictReader(io.TextIOWrapper(handle, encoding="utf-8"))

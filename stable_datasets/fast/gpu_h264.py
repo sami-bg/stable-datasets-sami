@@ -36,9 +36,7 @@ MIN_TRITON = (3, 6)  # Triton 3.4 (torch 2.8) crashes while compiling these kern
 def _require_triton():
     """Raise unless a Triton new enough for these kernels is installed (the GPU stages call this first)."""
     if triton is None:
-        raise ImportError(
-            "stable_datasets.fast.gpu_h264 decodes on the GPU with Triton: pip install 'triton>=3.6'"
-        )
+        raise ImportError("stable_datasets.fast.gpu_h264 decodes on the GPU with Triton: pip install 'triton>=3.6'")
     if tuple(int(p) for p in triton.__version__.split(".")[:2]) < MIN_TRITON:
         raise RuntimeError(
             f"stable_datasets.fast.gpu_h264 needs Triton 3.6 or newer (torch 2.11), found {triton.__version__}: older Tritons "

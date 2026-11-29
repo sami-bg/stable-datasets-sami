@@ -44,7 +44,9 @@ class Audio(FeatureType):
             arr = np.ascontiguousarray(raw, dtype=self.dtype)
         else:
             if self.sample_rate is None:
-                raise ValueError("Audio.encode requires a dict with 'array' and 'sample_rate' when sample_rate is unset.")
+                raise ValueError(
+                    "Audio.encode requires a dict with 'array' and 'sample_rate' when sample_rate is unset."
+                )
             arr = np.ascontiguousarray(value, dtype=self.dtype)
             sr = int(self.sample_rate)
         return {"array": arr.tobytes(), "shape": list(arr.shape), "sample_rate": sr}
