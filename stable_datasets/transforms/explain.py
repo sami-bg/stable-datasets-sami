@@ -36,6 +36,7 @@ from .ops import (
     _UnmarkedCallable,
     is_recognized_op,
 )
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D
 from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 
 
@@ -147,14 +148,34 @@ def _op_name(op: Any) -> str:
 
 def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
     """Return ``(role, preserves_or_crops_decode, view_fusable, break_reason, break_silenced)``."""
-    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D)):
-        return ("decode_crop", True, isinstance(op, (RandomResizedCrop, RandomCrop1D)), None, False)
+    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
+        return (
+            "decode_crop",
+            True,
+            isinstance(op, (RandomResizedCrop, RandomCrop1D, TokenWindow, TruncatePad1D)),
+            None,
+            False,
+        )
     if isinstance(op, Pad1D):
         return ("pad_1d", False, True, None, False)
     if isinstance(op, LogMelSpectrogram):
         return ("spectral_1d", False, True, None, False)
     if isinstance(op, _AUDIO_TS_FUSABLE_TYPES):
         return ("view_1d_fused", getattr(op, "pointwise", False), True, None, False)
+    if isinstance(op, (TokenMask, SpanMask)):
+        return ("view_text_fused", getattr(op, "pointwise", False), True, None, False)
+    if isinstance(op, PackSequences):
+        return ("pack_1d", False, False, None, False)
+    if isinstance(op, Tokenize):
+        if op.opaque:
+            return ("opaque", False, False, f"Tokenizer {_op_name(op)!r} marks an explicit Python boundary", True)
+        return (
+            "unrecognized_break",
+            False,
+            False,
+            f"Tokenizer {_op_name(op)!r} stops partial decode / GPU fusion; set opaque=True to silence",
+            False,
+        )
     if isinstance(op, Flip):
         return ("spatial_commutable", True, True, None, False)
     if isinstance(op, Resize):
@@ -242,7 +263,7 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
             has_patch_mask = True
 
         if not has_crop:
-            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D)):
+            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
                 if blocked_before_crop is None:
                     has_crop = True
                     crop_idx = idx
@@ -300,14 +321,18 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
 
     # Determine Site-2 view fusion classification.
     from ..fast.audio import match_audio_fast_path
+    from ..fast.text import match_text_fast_path
     from ..fast.timeseries import match_timeseries_fast_path
 
     audio_match = match_audio_fast_path(branch)
     ts_match = match_timeseries_fast_path(branch) if audio_match is None else None
+    text_match = match_text_fast_path(branch) if (audio_match is None and ts_match is None) else None
     if audio_match is not None:
         view_site = audio_match[0].name
     elif ts_match is not None:
         view_site = ts_match[0].name
+    elif text_match is not None:
+        view_site = text_match[0].name
     elif has_rrc and sparse_patches:
         view_site = "view_patches" if not has_trailing_after_rrc else "view_patches + trailing"
     elif has_paired and has_crop:

@@ -299,7 +299,7 @@ class _DatasetBatchSpec:
     epoch: int
     reference: bool
     drop_last: bool
-    pad_value: float | int = 0
+    pad_value: float | int | dict[str, float | int] = 0
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
@@ -328,9 +328,28 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
 def _detect_ragged_keys(features, columns: Sequence[str] | None) -> tuple[str, ...]:
     from ..features.audio import Audio
     from ..features.series import Series
+    from ..features.text import Tokens
 
     active = list(features.keys()) if columns is None else list(columns)
-    return tuple(k for k in active if isinstance(features.get(k), (Series, Audio)))
+    return tuple(k for k in active if isinstance(features.get(k), (Series, Audio, Tokens)))
+
+
+def _resolve_pad_value(
+    features,
+    columns: Sequence[str] | None,
+    pad_value: float | int | Mapping[str, float | int] | None,
+) -> float | int | dict[str, float | int]:
+    from ..features.text import Tokens
+
+    if pad_value is not None:
+        return dict(pad_value) if isinstance(pad_value, Mapping) else pad_value
+    active = list(features.keys()) if columns is None else list(columns)
+    per_key = {
+        k: feat.pad_token_id
+        for k in active
+        if isinstance((feat := features.get(k)), Tokens) and feat.pad_token_id is not None
+    }
+    return per_key if per_key else 0
 
 
 class PlanLoader:
@@ -357,7 +376,7 @@ class PlanLoader:
         key: str = "image",
         reference: bool = False,
         drop_last: bool = False,
-        pad_value: float | int = 0,
+        pad_value: float | int | Mapping[str, float | int] = 0,
         _dataset_spec: _DatasetBatchSpec | None = None,
     ):
         if int(batch_size) <= 0:
@@ -401,7 +420,7 @@ class PlanLoader:
         drop_last: bool = False,
         columns: Sequence[str] | None = None,
         reference: bool = False,
-        pad_value: float | int = 0,
+        pad_value: float | int | Mapping[str, float | int] | None = None,
         index: SamplingIndex | None = None,
     ) -> PlanLoader:
         """Create a unified ``PlanLoader`` over any :class:`StableDataset` through its ``Storage``."""
@@ -446,6 +465,7 @@ class PlanLoader:
         if isinstance(resolved_sampler, EpochSampler):
             resolved_sampler.set_epoch(epoch)
         ragged_keys = _detect_ragged_keys(base_ds.features, col_tuple)
+        resolved_pad_value = _resolve_pad_value(base_ds.features, col_tuple, pad_value)
 
         spec = _DatasetBatchSpec(
             dataset=base_ds,
@@ -460,7 +480,7 @@ class PlanLoader:
             epoch=int(epoch),
             reference=bool(reference),
             drop_last=bool(drop_last),
-            pad_value=pad_value,
+            pad_value=resolved_pad_value,
         )
         return cls(
             None,
@@ -475,7 +495,7 @@ class PlanLoader:
             pin_memory=pin_memory,
             reference=reference,
             drop_last=drop_last,
-            pad_value=pad_value,
+            pad_value=resolved_pad_value,
             _dataset_spec=spec,
         )
 
