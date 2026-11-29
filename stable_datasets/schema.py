@@ -14,12 +14,27 @@ from typing import Any, Literal, NewType, Protocol
 
 import pyarrow as pa
 
-from .features import Array3D, Array4D, ClassLabel, FeatureType, Image, Sequence, Value, Video, VideoRef, VideoStorage
+from .features import (
+    Array3D,
+    Array4D,
+    Audio,
+    ClassLabel,
+    FeatureType,
+    Image,
+    Mask,
+    Sequence,
+    Series,
+    Value,
+    Video,
+    VideoRef,
+    VideoStorage,
+)
 
 
 __all__ = [
     "Array3D",
     "Array4D",
+    "Audio",
     "BuilderConfig",
     "ClassLabel",
     "DatasetInfo",
@@ -28,7 +43,9 @@ __all__ = [
     "FeatureType",
     "Features",
     "Image",
+    "Mask",
     "Sequence",
+    "Series",
     "URL",
     "Value",
     "Version",
