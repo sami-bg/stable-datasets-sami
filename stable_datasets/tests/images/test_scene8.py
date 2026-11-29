@@ -19,9 +19,9 @@ def test_scene8_real_dataset(tmp_path):
     ds = data["train"]
     assert len(ds) == 2688
     assert ds.features["label"].names == list(Scene8.CLASS_NAMES)
-    labels = ds.table.column("label").to_pylist()
+    labels = ds.column("label")
     assert Counter(labels) == dict(enumerate([360, 328, 260, 308, 374, 410, 292, 356]))
-    ids = ds.table.column("image_id").to_pylist()
+    ids = ds.column("image_id")
     assert len(set(ids)) == len(ds) and ids == sorted(ids)
     # One real image from every class checks archive parsing and decoding.
     for label in range(8):

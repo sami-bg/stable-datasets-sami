@@ -177,7 +177,7 @@ def test_real_plant_village_dataset(real_plant_village_dataset):
         assert len(dataset) == count
         assert dataset.info.config_name == "color"
         assert dataset.info.features["label"].names == PlantVillage._labels()
-        assert set(dataset.table["label"].to_pylist()) == set(range(38))
+        assert set(dataset.column("label")) == set(range(38))
         for index in (0, count // 2, count - 1):
             sample = dataset[index]
             assert set(sample) == {"image", "label"}

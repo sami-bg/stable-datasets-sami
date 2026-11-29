@@ -99,7 +99,7 @@ class RandomResizedCrop(Op):
     """A box of random area (``scale`` of the input's) and aspect ratio (``ratio``), resampled to ``size`` x
     ``size`` by roi_align (aligned, the mean of sampling_ratio^2 bilinear samples per output pixel), output float in
     [0, 1] from uint8 input. The draw is LeVJEPA's ViewBuilder.crop (no rejection: sides clamped to the input),
-    which framestore.views fuses with the ops after it. From only its region, the output equals the whole
+    which fast.views fuses with the ops after it. From only its region, the output equals the whole
     input's to float rounding (about 1e-6): roi_align's sample positions are computed from region coordinates."""
 
     size: int = 224
@@ -189,9 +189,9 @@ class Flip(Op):
 
 @dataclass(frozen=True)
 class ColorJitter(Op):
-    """With probability ``p``: brightness, contrast (around the mean of each frame after brightness) and saturation
-    factors uniform in [1 - s, 1 + s]; then grayscale with probability ``gray_p``. Input float in [0, 1].
-    LeVJEPA's ViewBuilder.jitter."""
+    """With probability ``p``: brightness, contrast (around the grayscale luma mean of each frame after brightness)
+    and saturation factors uniform in [1 - s, 1 + s]; then grayscale with probability ``gray_p``. Input float in
+    [0, 1]."""
 
     brightness: float = 0.4
     contrast: float = 0.4
@@ -216,7 +216,9 @@ class ColorJitter(Op):
         if j[0] != 1:
             x = (x * float(j[0])).clamp(0, 1)
         if j[1] != 1:
-            mu = x.mean(dim=(-3, -2, -1), keepdim=True)
+            mu = (
+                lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
+            )
             x = ((x - mu) * float(j[1]) + mu).clamp(0, 1)
         if j[2] != 1:
             lu = lum(x)

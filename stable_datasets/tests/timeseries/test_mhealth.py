@@ -15,8 +15,8 @@ def test_mhealth_official_archive(tmp_path):
     assert set(data) == {"train"}
     recordings = data["train"]
     assert len(recordings) == 10
-    assert recordings.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
-    assert recordings.table.schema.field("subject_id").type == pa.int32()
+    assert recordings.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert recordings.features.to_arrow_schema().field("subject_id").type == pa.int32()
     paths = list(downloads.glob("MHEALTH.*.zip"))
     assert len(paths) == 1
     path = paths[0]

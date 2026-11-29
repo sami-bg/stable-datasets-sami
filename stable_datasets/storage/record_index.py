@@ -10,7 +10,7 @@ Layout (a directory):
     <ragged>.bin          optional: a variable number of values per record, back to back (e.g. MCU segment lengths)
     <ragged>_off.npy      rows + 1 offsets into it
 
-Where: $SDS_INDEX_DIR (or $FRAMESTORE_INDEX_DIR) if set, else /dev/shm when the index takes at most half of both the
+Where: $SDS_INDEX_DIR if set, else /dev/shm when the index takes at most half of both the
 free shared memory and the free memory (/dev/shm is RAM, and containers often mount only 64 MB of it), else local
 disk under ~/.cache/stable_datasets/index, where the page cache keeps what loaders read hot.
 """
@@ -34,14 +34,14 @@ DISK_BASE = os.path.expanduser("~/.cache/stable_datasets/index")
 
 
 def env_base() -> str | None:
-    return os.environ.get("SDS_INDEX_DIR") or os.environ.get("FRAMESTORE_INDEX_DIR")
+    return os.environ.get("SDS_INDEX_DIR")
 
 
 def index_base(nbytes: int) -> str:
     """Where to build an index of nbytes: the environment's choice, else /dev/shm if it fits comfortably, else disk."""
     if env_base():
         return env_base()
-    from ..framestore.resources import gb, memory_available, shm_free
+    from .resources import gb, memory_available, shm_free
 
     shm = shm_free()
     if shm is not None and nbytes <= 0.5 * min(shm, memory_available()):

@@ -1,7 +1,7 @@
 Video storage: MP4 or JPEG
 ==========================
 
-Video datasets can be stored, when they are built, as a ``stable_datasets.framestore`` store whose samples are clip
+Video datasets can be stored, when they are built, as a video store whose samples are clip
 windows, read fast from RAM, local disk or network storage and decoded on the GPU and the CPU at once. One argument
 picks it:
 
@@ -14,7 +14,6 @@ picks it:
     ds = SomethingSomethingV2(split="train", storage=VideoStorage(format="jpeg", fps=15))
 
     clips = ds.set_video_decode(num_frames=16, resize=224)   # each sample: a 16-frame window
-    loader = clips.loader(batch_size=64)                     # GPU fast path: (64, 16, 224, 224, 3) uint8 batches
 
 The storage settings are part of the cache key, so each choice is its own cache, and a dataset never switches
 format by itself (no size check decides it). A builder can set a default with its ``STORAGE`` class attribute.
@@ -34,7 +33,7 @@ Store                      Size               Loader, clips/s   What it allows
 =========================  =================  ================  ==================================================
 
 On the CPU alone, JPEG decodes faster (MP4: about 600 clips/s on the same node). MP4 is decoded on the GPU's CUDA
-cores by Triton kernels (``framestore.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
+cores by Triton kernels (``fast.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
 joining in.
 
 How an MP4 store is written
@@ -53,4 +52,4 @@ Each video is re-encoded once, when the dataset is built, so that reading a clip
   row (each row decodes independently), no deblocking. About 7% more bytes than unconstrained settings.
 - **crf** 18 by default (about 40 dB PSNR against the kept frames; ``crf=14``: ~41 dB, ~1.5x the bytes).
 
-JPEG stores keep every frame as a JPEG with a restart marker after each MCU; see :doc:`framestore`.
+JPEG stores keep every frame as a JPEG with a restart marker after each MCU for partial decoding.

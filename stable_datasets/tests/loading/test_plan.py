@@ -35,8 +35,8 @@ class CountingSource(LocalSource):
 
 @pytest.fixture(scope="module")
 def jpeg_store(tmp_path_factory):
-    from stable_datasets.framestore import codec as fcodec
-    from stable_datasets.tests.framestore.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.codecs import jpeg_restart as fcodec
+    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=3, h=136, w=200) + frames(n=2, h=77, w=133, seed=4)
     coded = restart_coded(imgs[:3], quality=90, subsampling=2) + restart_coded(imgs[3:], quality=80, subsampling=0)

@@ -81,7 +81,7 @@ def write_split_manifest(uri: str | Path, split_names: list[str], storage_option
     _uri.write_text(os.fspath(uri), json.dumps({"splits": list(split_names)}, indent=2), storage_options)
 
 
-_CACHE_FORMAT_VERSION = 1
+_CACHE_FORMAT_VERSION = 2
 
 _METADATA_FILE = "_metadata.json"
 

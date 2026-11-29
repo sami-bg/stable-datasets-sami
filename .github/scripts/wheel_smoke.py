@@ -1,4 +1,4 @@
-"""Check an installed stable-datasets wheel's prebuilt framestore helpers, without its dependencies or a compiler:
+"""Check an installed stable-datasets wheel's prebuilt C helpers, without its dependencies or a compiler:
 both load as the wheel's own copies, and the re-coder (libjpeg-turbo linked in) re-codes a JPEG losslessly with a
 restart marker after every MCU.
 
@@ -16,17 +16,19 @@ from PIL import Image
 
 
 pkg = importlib.util.find_spec("stable_datasets").submodule_search_locations[0]  # without importing the package
-spec = importlib.util.spec_from_file_location("_native", os.path.join(pkg, "framestore", "_native.py"))
+spec = importlib.util.spec_from_file_location("_native", os.path.join(pkg, "_native.py"))
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
-csrc = os.path.join(pkg, "framestore", "csrc")
 
-for name in ("pread_many", "jpeg_restart"):
-    lib = native.prebuilt(name, os.path.join(csrc, f"{name}.c"))
+for package, name in (("sources", "pread_many"), ("codecs", "jpeg_restart")):
+    pkg_dir = os.path.join(pkg, package)
+    src = os.path.join(pkg_dir, "csrc", f"{name}.c")
+    lib = native.prebuilt(name, src, prebuilt_dir=pkg_dir)
     assert lib is not None, f"the wheel's _{name}.so is missing, or was built from other source"
-    print(f"{name}: prebuilt, key {native.source_key(os.path.join(csrc, name + '.c'))}")
+    print(f"{name}: prebuilt, key {native.source_key(src)}")
 
-lib = native.prebuilt("jpeg_restart", os.path.join(csrc, "jpeg_restart.c"))
+codecs_dir = os.path.join(pkg, "codecs")
+lib = native.prebuilt("jpeg_restart", os.path.join(codecs_dir, "csrc", "jpeg_restart.c"), prebuilt_dir=codecs_dir)
 rng = np.random.default_rng(0)
 img = (rng.random((48, 64, 3)) * 255).astype(np.uint8)
 b = io.BytesIO()

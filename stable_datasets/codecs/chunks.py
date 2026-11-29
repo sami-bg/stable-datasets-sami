@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from .base import Units, grid_cover
+from .base import Units, grid_cover, ragged_unit_ranges
 
 
 COMPRESSIONS = ("zstd", "zlib", "none")
@@ -94,11 +94,7 @@ class Chunks:
     def unit_ranges(meta, ragged, ragged_off, record, units: Units) -> tuple[np.ndarray, np.ndarray]:
         """Byte ranges inside each record's blob (its compressed chunks back to back, in chunk order) of the
         chunks ``units`` names. ``ragged``/``ragged_off``: every record's compressed chunk sizes."""
-        rec = np.asarray(record, np.int64)[units.sample()]
-        first = np.asarray(ragged_off, np.int64)[rec]
-        sizes = np.asarray(ragged, np.int64)
-        csum = np.concatenate(([0], np.cumsum(sizes)))
-        return csum[first + units.ids] - csum[first], sizes[first + units.ids]
+        return ragged_unit_ranges(ragged, ragged_off, record, units)
 
     @staticmethod
     def decode_units(header, pieces, ids, meta_row, box) -> np.ndarray:

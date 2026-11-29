@@ -87,7 +87,7 @@ def test_chunks_missing_chunk_and_bad_chunk_shape():
 def jpegs():
     pytest.importorskip("numba")
     pytest.importorskip("PIL")
-    from stable_datasets.tests.framestore.test_gpu_jpeg import CASES, frames, restart_coded
+    from stable_datasets.tests.fast.test_gpu_jpeg import CASES, frames, restart_coded
 
     out = {}
     for name, save in CASES.items():
@@ -98,7 +98,7 @@ def jpegs():
 
 
 def _full(j, seg):
-    from stable_datasets.framestore.gpu_jpeg import (
+    from stable_datasets.fast.gpu_jpeg import (
         color_np,
         decode_mcus_np,
         frames_from_mcus,
@@ -127,8 +127,8 @@ def test_jpeg_region_decode_equals_the_whole_frames_crop(jpegs):
 
 
 def test_jpeg_cover_and_unit_ranges_address_the_mcus(jpegs):
-    from stable_datasets.framestore import codec as fcodec
-    from stable_datasets.framestore.gpu_jpeg import header, mcu_offsets
+    from stable_datasets.codecs import jpeg_restart as fcodec
+    from stable_datasets.fast.gpu_jpeg import header, mcu_offsets
 
     frames_ = jpegs["4:2:0 q90"] + jpegs["gray q90"]
     buf = np.concatenate([j for j, _ in frames_])
@@ -169,7 +169,7 @@ def test_jpeg_whole_decode(jpegs):
 
 
 def test_jpeg_decode_from_fetched_units_only(jpegs):
-    from stable_datasets.framestore import codec as fcodec
+    from stable_datasets.codecs import jpeg_restart as fcodec
 
     for name in ("4:2:0 q90", "4:2:2 q90", "gray q90"):
         j, seg = jpegs[name][0]
@@ -200,3 +200,40 @@ def test_chunks_decode_from_one_blob_per_record():
     pieces = [blob[a : a + n] for a, n in zip(start, size)]
     got = Chunks.decode_units(b"", pieces, units.ids, meta, box)
     assert np.array_equal(got, vol[3:17, 2:9, 0:5])
+
+
+def test_grid_cover_and_ragged_unit_ranges_edge_cases():
+    from stable_datasets.codecs.base import grid_cover, ragged_unit_ranges
+
+    # Mixed empty, single-cell, multi-cell, and clipped boxes across 3D shapes.
+    shapes = np.array([[10, 12, 8], [16, 16, 16], [9, 9, 9]], dtype=np.int64)
+    units_sz = np.array([[4, 4, 4], [8, 8, 8], [3, 3, 3]], dtype=np.int64)
+    boxes = np.array(
+        [
+            [5, 5, 5, 5, 8, 8],  # empty on axis 0
+            [-2, 0, 8, 9, 7, 20],  # clipped on low and high ends
+            [0, 0, 0, 0, 0, 0],  # zero box
+        ],
+        dtype=np.int64,
+    )
+    covered = grid_cover(shapes, units_sz, boxes)
+    assert covered.offsets.tolist() == [0, 0, 2, 2]
+    assert covered.of(0).tolist() == []
+    assert covered.of(1).tolist() == [1, 5]  # (0,0,1) and (1,0,1) in 2x2x2 grid
+    assert covered.of(2).tolist() == []
+
+    # Empty units and duplicate records in a batch with stride_pad.
+    empty = grid_cover(shapes[:1], units_sz[:1], boxes[:1])
+    s0, n0 = ragged_unit_ranges(np.array([10, 20], np.uint16), np.array([0, 2]), np.array([0]), empty, stride_pad=2)
+    assert len(s0) == 0 and len(n0) == 0
+
+    ragged = np.array([5, 7, 9, 11, 13], dtype=np.uint16)
+    ragged_off = np.array([0, 3, 5], dtype=np.int64)
+    u = grid_cover(
+        np.array([[16, 16], [16, 16]], np.int64),
+        np.array([[16, 8], [16, 8]], np.int64),
+        np.array([[0, 0, 16, 16], [0, 8, 16, 16]], np.int64),
+    )
+    starts, sizes = ragged_unit_ranges(ragged, ragged_off, np.array([1, 1]), u, stride_pad=2)
+    assert starts.tolist() == [0, 13, 13]
+    assert sizes.tolist() == [11, 13, 13]

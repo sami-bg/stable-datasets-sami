@@ -85,9 +85,9 @@ def test_freiburg_all_configs(groceries_archives, tmp_path, monkeypatch):
     for fold, original in enumerate(datasets):
         reopened = FreiburgGroceries(config_name=f"split{fold}", **kwargs)
         for split in original:
-            assert reopened[split].table.equals(original[split].table)
+            assert list(reopened[split].with_format("raw")) == list(original[split].with_format("raw"))
     default = FreiburgGroceries(split="train", **kwargs)
-    assert default.table.equals(datasets[0]["train"].table)
+    assert list(default.with_format("raw")) == list(datasets[0]["train"].with_format("raw"))
     batch = next(iter(DataLoader(default.with_format("torch"), batch_size=8)))
     assert batch["image"].shape == (8, 3, 8, 8)
     assert batch["label"].tolist() == list(range(8))
@@ -175,4 +175,4 @@ def test_freiburg_released_folds(tmp_path):
         assert split_ids["train"].isdisjoint(split_ids["test"])
         reopened = FreiburgGroceries(**kwargs)
         for split in ("train", "test"):
-            assert ds[split].table.equals(reopened[split].table)
+            assert list(ds[split].with_format("raw")) == list(reopened[split].with_format("raw"))

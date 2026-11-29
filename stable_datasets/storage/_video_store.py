@@ -1,4 +1,4 @@
-"""Writes the framestore video layout (VideoStorage.write)."""
+"""Writes the video store layout (VideoStorage.write)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ..schema import Features, Video
 from .video_frames import _video_input_to_path
 
 
-def write_framestore_video_cache(
+def write_video_store_cache(
     generator,
     features: Features,
     cache_dir: str | Path,
@@ -28,24 +28,24 @@ def write_framestore_video_cache(
     lineage: dict | None = None,
     storage_options: dict | None = None,
 ) -> LanceCacheMeta:
-    """Write a framestore video cache: the video column's VideoStorage (``Video(storage="mp4" | "jpeg")``) built by
-    stable_datasets.framestore.build_store, one episode per source video, the other scalar fields per video. The
+    """Write a video store cache: the video column's VideoStorage (``Video(storage="mp4" | "jpeg")``) built by
+    ``storage._video_build.build_store``, one episode per source video, the other scalar fields per video. The
     store is the cache directory's Lance dataset; ``_metadata.json`` records each video's frame count, key and
     fields, which the backend's clip windows come from. Local caches only (the store is read by memory map)."""
     import lance
 
-    from ..framestore.build import build_store
+    from ._video_build import build_store
 
     stores = [n for n, f in features.items() if isinstance(f, Video) and f.storage in Video.STORES]
     video_column = video_column or (stores[0] if len(stores) == 1 else None)
     if video_column is None:
-        raise ValueError("write_framestore_video_cache needs exactly one Video(storage='mp4' | 'jpeg') column")
+        raise ValueError("write_video_store_cache needs exactly one Video(storage='mp4' | 'jpeg') column")
     feat = features[video_column]
     vs = feat.settings
     cache_dir = os.fspath(cache_dir)
     local = _uri.local_path(cache_dir)
     if local is None:
-        raise ValueError(f"a framestore video cache is local (memory-mapped stores); {cache_dir} is remote")
+        raise ValueError(f"a video store cache is local (memory-mapped stores); {cache_dir} is remote")
     local.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(dir=local.parent, prefix=f".{local.name}_inputs_"))
     try:
@@ -61,7 +61,7 @@ def write_framestore_video_cache(
             examples.append({"key": key if isinstance(key, str | int | float | bool) else str(key), "checksum": checksum,
                              "path": str(path), "metadata": fields})  # fmt: skip
         if not paths:
-            raise ValueError("Cannot build a framestore video cache from an empty generator.")
+            raise ValueError("Cannot build a video store cache from an empty generator.")
         with _writer_lock(cache_dir):
             if local.exists() and not (local / _METADATA_FILE).exists():
                 shutil.rmtree(local)  # a build interrupted before its metadata: start over
@@ -89,7 +89,7 @@ def write_framestore_video_cache(
             meta = {
                 "cache_format_version": _CACHE_FORMAT_VERSION,
                 "format": "lance",
-                "layout": "framestore-video",
+                "layout": "video-store",
                 "schema_fingerprint": _features_fingerprint(features),
                 "store_format": vs.format,
                 "settings": {

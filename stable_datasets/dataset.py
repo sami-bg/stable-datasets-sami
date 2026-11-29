@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import operator
 import tempfile
-import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -69,9 +68,8 @@ class StableDataset:
         features: Features,
         info: DatasetInfo,
         *,
-        # Storage — pass exactly one of: backend, table
+        # Storage backend
         backend: StorageBackend | None = None,
-        table=None,
         num_rows: int | None = None,
         storage: Storage | None = None,
         # Index indirection
@@ -87,17 +85,9 @@ class StableDataset:
         self._info = info
         self._storage = storage
 
-        # Build backend from convenience args if not provided directly
-        self._backend: StorageBackend
-        if backend is not None:
-            self._backend = backend
-        elif table is not None:
-            warnings.warn(
-                "StableDataset(table=...) is deprecated; use StableDataset.from_dict", DeprecationWarning, stacklevel=2
-            )
-            self._backend = TableBackend(table, schema=features.to_arrow_schema())
-        else:
-            raise ValueError("Must provide one of: backend, table")
+        if backend is None:
+            raise ValueError("Must provide a StorageBackend via backend=... (or use StableDataset.from_dict)")
+        self._backend: StorageBackend = backend
 
         # Index indirection
         self._indices = np.asarray(_indices, dtype=np.int64) if _indices is not None else None
@@ -192,16 +182,6 @@ class StableDataset:
         if name not in self._features:
             raise KeyError(name)
         return self._backend.column(name, self._indices)
-
-    @property
-    def table(self):
-        """Deprecated: the stored rows as a ``pyarrow.Table``. Use :meth:`column`, ``__getitem__`` or ``__iter__``."""
-        warnings.warn(
-            "StableDataset.table is deprecated; use StableDataset.column(name) or row access",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._backend.materialize(self._indices).table
 
     def __len__(self) -> int:
         if self._num_rows is not None:
@@ -594,8 +574,7 @@ class StableDataset:
         return self._shallow_copy(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
 
     def loader(self, batch_size: int, **kwargs):
-        """A batch loader over this dataset, from its storage (stable_datasets.storage). For a framestore video
-        store (``storage="mp4" | "jpeg"``) it is a SharedClipLoader of clips on the GPU: see VideoStorage.loader."""
+        """A batch loader over this dataset, from its storage (``stable_datasets.storage``)."""
         return self.storage.loader(self, batch_size, **kwargs)
 
     def make_sampler(self, kind: str = "shard_shuffle", **kwargs):
@@ -659,7 +638,7 @@ class StableDataset:
         if cache_dir is None:
             cache_dir = Path(tempfile.mkdtemp(prefix=".flatten_"))
         write_lance_table(
-            self._backend.materialize(self._indices).table,
+            self._backend.materialize(self._indices),
             self._features,
             cache_dir,
             lineage={"operation": "flatten_indices", "source_num_rows": len(self)},

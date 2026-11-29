@@ -109,6 +109,8 @@ Available Datasets
    rock_paper_scissor
    svhn
    linnaeus5
+   q_mnist
+   omniglot
    caltech101
    mnist_m
    bee_dataset
@@ -165,6 +167,13 @@ Available Datasets
 
 .. toctree::
    :maxdepth: 1
+   :caption: Audio Datasets
+
+   fsd50k
+   fsdnoisy18k
+
+.. toctree::
+   :maxdepth: 1
    :caption: Video Datasets
 
    something_something_v2
@@ -188,6 +197,13 @@ Available Datasets
 
    uci_har
    mhealth
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Financial Time-Series Datasets
+
+   sp500
+   forex
 
 .. note::
    Documentation is being added progressively, as datasets are ready for usage. Please only use datasets found in the documentation.

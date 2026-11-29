@@ -155,7 +155,7 @@ def test_imagenet_sketch_real_dataset():
     assert len(ds) == 50889
 
     # Every class has 50 images, except a few with 51.
-    counts = Counter(ds.table.column("label").to_pylist())
+    counts = Counter(ds.column("label"))
     assert set(counts) == set(range(1000))
     assert set(counts.values()) == {50, 51}
 
