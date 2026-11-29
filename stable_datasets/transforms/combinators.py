@@ -153,9 +153,13 @@ def _stack_batch_outputs(items: list[Any]) -> Any:
         import torch
 
         if isinstance(first, torch.Tensor):
-            return torch.stack(items, dim=0)
+            if all(isinstance(it, torch.Tensor) and it.shape == first.shape for it in items):
+                return torch.stack(items, dim=0)
+            return items
     if isinstance(first, np.ndarray):
-        return np.stack(items, axis=0)
+        if all(isinstance(it, np.ndarray) and it.shape == first.shape for it in items):
+            return np.stack(items, axis=0)
+        return items
     return items
 
 

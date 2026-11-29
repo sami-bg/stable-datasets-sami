@@ -35,6 +35,7 @@ from .ops import (
     ZScoreScaler,
 )
 from .regions import Regions, cover_regions, token_footprints
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D, causal_doc_mask
 from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 
 
@@ -65,6 +66,7 @@ __all__ = [
     "Op",
     "OpExplain",
     "Opaque",
+    "PackSequences",
     "Pad1D",
     "PatchMask",
     "PercentileScaler",
@@ -79,8 +81,14 @@ __all__ = [
     "Regions",
     "Resize",
     "Solarize",
+    "SpanMask",
     "TimeMask",
+    "TokenMask",
+    "TokenWindow",
+    "Tokenize",
+    "TruncatePad1D",
     "ZScoreScaler",
+    "causal_doc_mask",
     "compile_pipeline",
     "cover_regions",
     "explain",

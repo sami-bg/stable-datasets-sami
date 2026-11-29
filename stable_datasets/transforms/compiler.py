@@ -687,9 +687,10 @@ def compile_pipeline(
     rec = getattr(node, "record_params", False) if record_params is None else bool(record_params)
 
     from ..fast.audio import match_audio_fast_path
+    from ..fast.text import match_text_fast_path
     from ..fast.timeseries import match_timeseries_fast_path
 
-    matched_fast = match_audio_fast_path(node) or match_timeseries_fast_path(node)
+    matched_fast = match_audio_fast_path(node) or match_timeseries_fast_path(node) or match_text_fast_path(node)
 
     return CompiledPipeline(
         transform=node,
