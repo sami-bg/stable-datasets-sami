@@ -200,3 +200,40 @@ def test_chunks_decode_from_one_blob_per_record():
     pieces = [blob[a : a + n] for a, n in zip(start, size)]
     got = Chunks.decode_units(b"", pieces, units.ids, meta, box)
     assert np.array_equal(got, vol[3:17, 2:9, 0:5])
+
+
+def test_grid_cover_and_ragged_unit_ranges_edge_cases():
+    from stable_datasets.codecs.base import grid_cover, ragged_unit_ranges
+
+    # Mixed empty, single-cell, multi-cell, and clipped boxes across 3D shapes.
+    shapes = np.array([[10, 12, 8], [16, 16, 16], [9, 9, 9]], dtype=np.int64)
+    units_sz = np.array([[4, 4, 4], [8, 8, 8], [3, 3, 3]], dtype=np.int64)
+    boxes = np.array(
+        [
+            [5, 5, 5, 5, 8, 8],  # empty on axis 0
+            [-2, 0, 8, 9, 7, 20],  # clipped on low and high ends
+            [0, 0, 0, 0, 0, 0],  # zero box
+        ],
+        dtype=np.int64,
+    )
+    covered = grid_cover(shapes, units_sz, boxes)
+    assert covered.offsets.tolist() == [0, 0, 2, 2]
+    assert covered.of(0).tolist() == []
+    assert covered.of(1).tolist() == [1, 5]  # (0,0,1) and (1,0,1) in 2x2x2 grid
+    assert covered.of(2).tolist() == []
+
+    # Empty units and duplicate records in a batch with stride_pad.
+    empty = grid_cover(shapes[:1], units_sz[:1], boxes[:1])
+    s0, n0 = ragged_unit_ranges(np.array([10, 20], np.uint16), np.array([0, 2]), np.array([0]), empty, stride_pad=2)
+    assert len(s0) == 0 and len(n0) == 0
+
+    ragged = np.array([5, 7, 9, 11, 13], dtype=np.uint16)
+    ragged_off = np.array([0, 3, 5], dtype=np.int64)
+    u = grid_cover(
+        np.array([[16, 16], [16, 16]], np.int64),
+        np.array([[16, 8], [16, 8]], np.int64),
+        np.array([[0, 0, 16, 16], [0, 8, 16, 16]], np.int64),
+    )
+    starts, sizes = ragged_unit_ranges(ragged, ragged_off, np.array([1, 1]), u, stride_pad=2)
+    assert starts.tolist() == [0, 13, 13]
+    assert sizes.tolist() == [11, 13, 13]

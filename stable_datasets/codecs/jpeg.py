@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Units, grid_cover
+from .base import Units, grid_cover, ragged_unit_ranges
 
 
 class RestartJpeg:
@@ -38,12 +38,9 @@ class RestartJpeg:
         ``units.ids``. ``ragged``/``ragged_off``: every record's MCU segment lengths and where each record's
         start. Each segment is followed by its 2-byte restart marker (not included)."""
         record = np.asarray(record, np.int64)
+        rel_start, size = ragged_unit_ranges(ragged, ragged_off, record, units, stride_pad=2)
         rec = record[units.sample()]
-        first = np.asarray(ragged_off, np.int64)[rec]
-        seg = np.asarray(ragged, np.int64)
-        csum = np.concatenate(([0], np.cumsum(seg + 2)))
-        start = np.asarray(meta["sos_end"], np.int64)[rec] + csum[first + units.ids] - csum[first]
-        return start, seg[first + units.ids]
+        return np.asarray(meta["sos_end"], np.int64)[rec] + rel_start, size
 
     @staticmethod
     def decode_units(header, pieces, ids, meta_row, box) -> np.ndarray:

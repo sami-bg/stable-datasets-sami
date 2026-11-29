@@ -77,14 +77,72 @@ def grid_cover(shape: np.ndarray, unit: np.ndarray, boxes: np.ndarray) -> Units:
     lo = np.clip(boxes[:, :ndim], 0, shape)
     hi = np.clip(boxes[:, ndim:], 0, shape)
     cells = -(-shape // unit)
-    first, last = lo // unit, np.where(hi > lo, (hi - 1) // unit, lo // unit - 1)
-    lists = []
-    for i in range(n):
-        if (hi[i] <= lo[i]).any():
-            lists.append(np.zeros(0, np.int64))
-            continue
-        axes = [np.arange(first[i, d], last[i, d] + 1) for d in range(ndim)]
-        grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, ndim)
-        strides = np.r_[np.cumprod(cells[i, 1:][::-1])[::-1], 1]
-        lists.append(grid @ strides)
-    return Units.from_lists(lists)
+    first = lo // unit
+    empty = (hi <= lo).any(axis=1)
+    safe_hi = np.maximum(hi, 1)
+    span = np.where(empty[:, None], 0, (safe_hi - 1) // unit - first + 1)
+    counts = np.prod(span, axis=1, dtype=np.int64)
+    offsets = np.empty(n + 1, np.int64)
+    offsets[0] = 0
+    np.cumsum(counts, out=offsets[1:])
+    total = int(offsets[-1])
+    if total == 0:
+        return Units(offsets, np.zeros(0, np.int64))
+
+    strides = np.ones((n, ndim), np.int64)
+    for d in range(ndim - 2, -1, -1):
+        strides[:, d] = strides[:, d + 1] * cells[:, d + 1]
+    base_id = (first * strides).sum(axis=1)
+
+    sample = np.repeat(np.arange(n, dtype=np.int64), counts)
+    rem = np.arange(total, dtype=np.int64) - np.repeat(offsets[:-1], counts)
+    ids = base_id[sample]
+    for d in range(ndim - 1, -1, -1):
+        if d > 0:
+            rem, coord = np.divmod(rem, span[sample, d])
+        else:
+            coord = rem
+        if d == ndim - 1:
+            ids += coord
+        else:
+            ids += coord * strides[sample, d]
+    return Units(offsets, ids)
+
+
+def ragged_unit_ranges(
+    ragged: np.ndarray,
+    ragged_off: np.ndarray,
+    record: np.ndarray,
+    units: Units,
+    *,
+    stride_pad: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(relative_start, size) of each unit in ``units``, computing prefix sums only over the batch's records.
+
+    ``ragged`` holds per-unit byte sizes back to back for all records; ``ragged_off`` gives each record's start
+    offset into ``ragged``. ``stride_pad`` adds a fixed per-unit byte overhead (e.g. 2-byte JPEG restart markers)
+    to offsets without including it in the returned unit sizes.
+    """
+    if len(units.ids) == 0:
+        empty = np.zeros(0, np.int64)
+        return empty, empty
+
+    record = np.asarray(record, np.int64)
+    ragged_off = np.asarray(ragged_off, np.int64)
+    u_rec, inv = np.unique(record, return_inverse=True)
+    r_start = ragged_off[u_rec]
+    r_len = ragged_off[u_rec + 1] - r_start
+    b_off = np.empty(len(u_rec) + 1, np.int64)
+    b_off[0] = 0
+    np.cumsum(r_len, out=b_off[1:])
+    total_seg = int(b_off[-1])
+
+    g_idx = np.arange(total_seg, dtype=np.int64) + np.repeat(r_start - b_off[:-1], r_len)
+    b_seg = np.asarray(ragged[g_idx], dtype=np.int64)
+    b_csum = np.empty(total_seg + 1, np.int64)
+    b_csum[0] = 0
+    np.cumsum(b_seg + stride_pad if stride_pad else b_seg, out=b_csum[1:])
+
+    base = b_off[inv[units.sample()]]
+    pos = base + units.ids
+    return b_csum[pos] - b_csum[base], b_seg[pos]
