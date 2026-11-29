@@ -250,8 +250,8 @@ class TestSchemaChanges:
         assert open_cache(tmp_path / "frames", written).num_rows == 1
 
         meta_path = tmp_path / "frames" / "_metadata.json"
-        meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "cache_format_version": 0}))
-        with pytest.raises(ValueError, match="Unsupported cache format version 0"):
+        meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "cache_format_version": 1}))
+        with pytest.raises(ValueError, match="Unsupported cache format version 1"):
             open_cache(tmp_path / "frames", written)
 
     def test_flatten_indices_output_opens_with_open_cache(self, tmp_path):

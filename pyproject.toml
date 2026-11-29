@@ -180,9 +180,6 @@ extend-safe-fixes = ["UP006"]
 [tool.ruff.lint.per-file-ignores]
 # Only dataset builders are required to have docstrings for now.
 "!stable_datasets/{images,timeseries,video,tabular}/*.py" = ["D101", "D102", "D103"]
-# Stubs that open PRs replace with documented builders (#88, #40); drop these once they merge.
-"stable_datasets/images/patch_camelyon.py" = ["D101"]
-"stable_datasets/timeseries/brain_mnist.py" = ["D101"]
 # Arrow is a Lance dependency: only the storage layer (backends, cache writers, the feature -> Arrow type map, the
 # Lance writers of framestore and the pyarrow.fs JSON helpers) imports it.
 "stable_datasets/{backends,storage,features}/*.py" = ["TID251"]

@@ -80,8 +80,8 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
     ds = datasets[split]
     assert len(ds) == size
     assert ds.features["label"].names == ["benign", "malignant"]
-    labels = ds.table.column("label").to_pylist()
-    ids = ds.table.column("image_id").to_pylist()
+    labels = ds.column("label")
+    ids = ds.column("image_id")
     assert Counter(labels) == dict(enumerate(counts))
     assert len(set(ids)) == size and ids == sorted(ids)
     # The common downloader inserts a URL hash into each cached filename.
@@ -108,8 +108,8 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
             assert np.asarray(sample["image"]).dtype == np.uint8
             assert min(sample["image"].size) > 0
             assert ds.with_format("raw")[index]["image"] == archive.read(members[sample["image_id"]])
-    assert not set(datasets["train"].table.column("image_id").to_pylist()) & set(
-        datasets["test"].table.column("image_id").to_pylist()
+    assert not set(datasets["train"].column("image_id")) & set(
+        datasets["test"].column("image_id")
     )
     reopened = ISIC2016(split=split, download_dir=root / "downloads", processed_cache_dir=root / "processed")
     assert reopened.with_format("raw")[0] == ds.with_format("raw")[0]

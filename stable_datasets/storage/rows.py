@@ -156,7 +156,9 @@ def write_lance_table(
     lineage: dict | None = None,
     storage_options: dict | None = None,
 ) -> LanceCacheMeta:
-    """Write rows that are already encoded (a table read from another cache) as a Lance cache."""
+    """Write rows that are already encoded (a TableBackend or Arrow table) as a Lance cache."""
+    if not isinstance(table, pa.Table) and hasattr(table, "table"):
+        table = table.table
     table = table.cast(features.to_arrow_schema())
     return _write_lance_batches(
         iter(table.to_batches(max_chunksize=1000)),

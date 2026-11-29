@@ -539,19 +539,16 @@ class TestColumnsAndFromDict:
         with pytest.raises(KeyError):
             ds.column("nope")
 
-    def test_table_is_deprecated_and_follows_the_view(self, tmp_path):
+    def test_table_property_removed(self, tmp_path):
         ds = _make_ds(tmp_path, n=10).select([3, 1])
-        with pytest.warns(DeprecationWarning):
-            t = ds.table
-        assert t.column("x").to_pylist() == [3, 1]
+        assert not hasattr(ds, "table")
 
-    def test_table_kwarg_is_deprecated(self):
+    def test_table_kwarg_removed(self):
         import pyarrow as pa
 
         features = Features({"x": Value("int32")})
-        with pytest.warns(DeprecationWarning):
-            ds = StableDataset(features, DatasetInfo(features=features), table=pa.table({"x": [4, 5]}))
-        assert ds.column("x").tolist() == [4, 5]
+        with pytest.raises(TypeError, match="table"):
+            StableDataset(features, DatasetInfo(features=features), table=pa.table({"x": [4, 5]}))
 
     def test_dataset_module_does_not_import_pyarrow(self):
         import stable_datasets.dataset as d

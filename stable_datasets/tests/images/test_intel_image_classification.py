@@ -162,7 +162,7 @@ def test_real_intel_dataset(real_intel_dataset):
         dataset = real_intel_dataset[split]
         assert len(dataset) == count
         assert dataset.info.features["label"].names == expected_labels
-        assert set(dataset.table["label"].to_pylist()) == set(range(6))
+        assert set(dataset.column("label")) == set(range(6))
         for index in (0, count // 2, count - 1):
             sample = dataset[index]
             assert set(sample) == {"image", "label"}
