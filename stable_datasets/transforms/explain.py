@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .combinators import Compose, MultiView, RandomApply, RandomChoice
 from .ops import (
     CenterCrop,
@@ -35,6 +36,7 @@ from .ops import (
     _UnmarkedCallable,
     is_recognized_op,
 )
+from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 
 
 class FusionBreakWarning(UserWarning):
@@ -45,6 +47,17 @@ class FusionBreakWarning(UserWarning):
 
 
 _VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize)
+_AUDIO_TS_FUSABLE_TYPES = (
+    NanFill,
+    InstanceNorm1D,
+    RandomGain,
+    GaussianNoise,
+    PolarityInvert,
+    RandomScale,
+    ChannelMask,
+    TimeMask,
+    FreqMask,
+)
 
 
 @dataclass(frozen=True)
@@ -134,8 +147,14 @@ def _op_name(op: Any) -> str:
 
 def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
     """Return ``(role, preserves_or_crops_decode, view_fusable, break_reason, break_silenced)``."""
-    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop)):
-        return ("decode_crop", True, isinstance(op, RandomResizedCrop), None, False)
+    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D)):
+        return ("decode_crop", True, isinstance(op, (RandomResizedCrop, RandomCrop1D)), None, False)
+    if isinstance(op, Pad1D):
+        return ("pad_1d", False, True, None, False)
+    if isinstance(op, LogMelSpectrogram):
+        return ("spectral_1d", False, True, None, False)
+    if isinstance(op, _AUDIO_TS_FUSABLE_TYPES):
+        return ("view_1d_fused", getattr(op, "pointwise", False), True, None, False)
     if isinstance(op, Flip):
         return ("spatial_commutable", True, True, None, False)
     if isinstance(op, Resize):
@@ -223,7 +242,7 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
             has_patch_mask = True
 
         if not has_crop:
-            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop)):
+            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D)):
                 if blocked_before_crop is None:
                     has_crop = True
                     crop_idx = idx
@@ -280,7 +299,16 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
         sparse_patches = False
 
     # Determine Site-2 view fusion classification.
-    if has_rrc and sparse_patches:
+    from ..fast.audio import match_audio_fast_path
+    from ..fast.timeseries import match_timeseries_fast_path
+
+    audio_match = match_audio_fast_path(branch)
+    ts_match = match_timeseries_fast_path(branch) if audio_match is None else None
+    if audio_match is not None:
+        view_site = audio_match[0].name
+    elif ts_match is not None:
+        view_site = ts_match[0].name
+    elif has_rrc and sparse_patches:
         view_site = "view_patches" if not has_trailing_after_rrc else "view_patches + trailing"
     elif has_paired and has_crop:
         view_site = "paired_spatial"

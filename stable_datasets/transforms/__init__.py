@@ -10,6 +10,7 @@ Keys compile once at loader setup into integer slots via ``compile_pipeline()`` 
 zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.
 """
 
+from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .combinators import Chain, Compose, MultiView, RandomApply, RandomChoice
 from .compiler import CompiledPipeline, compile_pipeline
 from .explain import BranchExplain, ExplainReport, FusionBreak, FusionBreakWarning, OpExplain, explain
@@ -34,6 +35,7 @@ from .ops import (
     ZScoreScaler,
 )
 from .regions import Regions, cover_regions, token_footprints
+from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 
 
 __all__ = [
@@ -42,30 +44,42 @@ __all__ = [
     "BranchExplain",
     "CenterCrop",
     "Chain",
+    "ChannelMask",
     "ColorJitter",
     "CompiledPipeline",
     "Compose",
     "ExplainReport",
     "FittedOp",
     "Flip",
+    "FreqMask",
     "FusionBreak",
     "FusionBreakWarning",
     "GaussianBlur",
+    "GaussianNoise",
     "Grayscale",
+    "InstanceNorm1D",
+    "LogMelSpectrogram",
     "MultiView",
+    "NanFill",
     "Normalize",
     "Op",
     "OpExplain",
     "Opaque",
+    "Pad1D",
     "PatchMask",
     "PercentileScaler",
+    "PolarityInvert",
     "RandomApply",
     "RandomChoice",
     "RandomCrop",
+    "RandomCrop1D",
+    "RandomGain",
     "RandomResizedCrop",
+    "RandomScale",
     "Regions",
     "Resize",
     "Solarize",
+    "TimeMask",
     "ZScoreScaler",
     "compile_pipeline",
     "cover_regions",

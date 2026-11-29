@@ -58,8 +58,10 @@ def _extract_params_tree(op: Any, params: Any, i: int) -> Any:
 
 
 def _shapes_from_sample(transform: Any, sample: Mapping[str, Any]) -> dict[str, np.ndarray]:
-    """Infer ``(1, ndim)`` spatial shapes for every external source key read by ``transform``."""
-    ndim_by_key: dict[str, int] = {}
+    """Infer ``(1, ndim)`` spatial/temporal shapes for every external source key read by ``transform``."""
+    from .ops import FittedOp
+
+    op_by_key: dict[str, Op] = {}
 
     def _visit(node: Any) -> None:
         if isinstance(node, Compose):
@@ -75,15 +77,13 @@ def _shapes_from_sample(transform: Any, sample: Mapping[str, Any]) -> dict[str, 
                 _visit(sub)
         elif isinstance(node, Op):
             for src in node.sources:
-                if src not in ndim_by_key and has_path(sample, src):
-                    val = get_path(sample, src)
-                    ndim_by_key[src] = node._spatial_ndim(val)
+                if has_path(sample, src):
+                    prev = op_by_key.get(src)
+                    if prev is None or (isinstance(prev, FittedOp) and not isinstance(node, FittedOp)):
+                        op_by_key[src] = node
 
     _visit(transform)
-    out: dict[str, np.ndarray] = {}
-    for k, nd in ndim_by_key.items():
-        out[k] = spatial_shape_of(get_path(sample, k), nd)
-    return out
+    return {k: op._sample_shape(get_path(sample, k), key=k) for k, op in op_by_key.items()}
 
 
 def _batch_size_of(batch: Mapping[str, Any]) -> int:
@@ -96,8 +96,10 @@ def _batch_size_of(batch: Mapping[str, Any]) -> int:
 
 
 def _shapes_from_batch(transform: Any, batch: Mapping[str, Any]) -> dict[str, np.ndarray]:
-    """Infer ``(B, ndim)`` spatial shapes for every external source key in a batched tensor dict."""
-    ndim_by_key: dict[str, int] = {}
+    """Infer ``(B, ndim)`` spatial/temporal shapes for every external source key in a batched tensor dict."""
+    from .ops import FittedOp
+
+    op_by_key: dict[str, Op] = {}
 
     def _visit(node: Any) -> None:
         if isinstance(node, Compose):
@@ -113,24 +115,13 @@ def _shapes_from_batch(transform: Any, batch: Mapping[str, Any]) -> dict[str, np
                 _visit(sub)
         elif isinstance(node, Op):
             for src in node.sources:
-                if src not in ndim_by_key and has_path(batch, src):
-                    val = get_path(batch, src)
-                    sample0 = val[0] if (hasattr(val, "__len__") and len(val) > 0) else val
-                    ndim_by_key[src] = node._spatial_ndim(sample0)
+                if has_path(batch, src):
+                    prev = op_by_key.get(src)
+                    if prev is None or (isinstance(prev, FittedOp) and not isinstance(node, FittedOp)):
+                        op_by_key[src] = node
 
     _visit(transform)
-    out: dict[str, np.ndarray] = {}
-    for k, nd in ndim_by_key.items():
-        val = get_path(batch, k)
-        b = len(val)
-        if hasattr(val, "shape") and len(val.shape) > nd:
-            sp = tuple(int(d) for d in val.shape[-nd:])
-            out[k] = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
-        elif isinstance(val, (list, tuple)) and b > 0:
-            out[k] = np.concatenate([spatial_shape_of(v, nd) for v in val], axis=0)
-        else:
-            out[k] = np.ones((b, nd), dtype=np.int64)
-    return out
+    return {k: op._batch_shapes(get_path(batch, k), key=k) for k, op in op_by_key.items()}
 
 
 def _is_batched_tensor_mapping(xs: Mapping[str, Any], sources: Sequence[str]) -> bool:
@@ -543,16 +534,13 @@ class Compose:
 
         if params is None:
             rng = np.random.default_rng() if rng is None else rng
-            nd = (
-                self.ops[0]._spatial_ndim(xs[0] if len(xs) > 0 else xs)
-                if self.ops and isinstance(self.ops[0], Op)
-                else 2
-            )
-            if hasattr(xs, "shape") and len(xs.shape) > nd:
-                sp = tuple(int(d) for d in xs.shape[-nd:])
-                shapes_arr = np.broadcast_to(np.array(sp, dtype=np.int64), (len(xs), nd)).copy()
+            if self.ops and isinstance(self.ops[0], Op):
+                shapes_arr = self.ops[0]._batch_shapes(xs)
+            elif hasattr(xs, "shape") and len(xs.shape) > 2:
+                sp = tuple(int(d) for d in xs.shape[-2:])
+                shapes_arr = np.broadcast_to(np.array(sp, dtype=np.int64), (len(xs), 2)).copy()
             else:
-                shapes_arr = np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
+                shapes_arr = np.concatenate([spatial_shape_of(x, 2) for x in xs], axis=0)
             params = self.draw(rng, shapes_arr)
 
         if origins is None and hasattr(xs, "shape") and hasattr(xs, "device"):
@@ -611,8 +599,10 @@ class Compose:
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
             return self.apply(sample, params, 0, record_params=record_params)
-        nd = self.ops[0]._spatial_ndim(sample) if self.ops and isinstance(self.ops[0], Op) else 2
-        shapes_arr = spatial_shape_of(sample, nd)
+        if self.ops and isinstance(self.ops[0], Op):
+            shapes_arr = self.ops[0]._sample_shape(sample)
+        else:
+            shapes_arr = spatial_shape_of(sample, 2)
         params = self.draw(rng, shapes_arr)
         return self.apply(sample, params, 0, record_params=record_params)
 
@@ -1085,12 +1075,12 @@ class RandomApply:
 
         if params is None:
             rng = np.random.default_rng() if rng is None else rng
-            nd = self.op._spatial_ndim(xs[0] if len(xs) > 0 else xs) if isinstance(self.op, Op) else 2
-            shapes_arr = (
-                np.broadcast_to(np.array(xs.shape[-nd:], dtype=np.int64), (len(xs), nd)).copy()
-                if hasattr(xs, "shape") and len(xs.shape) > nd
-                else np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
-            )
+            if isinstance(self.op, Op):
+                shapes_arr = self.op._batch_shapes(xs)
+            elif hasattr(xs, "shape") and len(xs.shape) > 2:
+                shapes_arr = np.broadcast_to(np.array(xs.shape[-2:], dtype=np.int64), (len(xs), 2)).copy()
+            else:
+                shapes_arr = np.concatenate([spatial_shape_of(x, 2) for x in xs], axis=0)
             params = self.draw(rng, shapes_arr)
         items = [
             self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
@@ -1110,8 +1100,7 @@ class RandomApply:
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
             return self.apply(sample, params, 0, record_params=record_params)
-        nd = self.op._spatial_ndim(sample) if isinstance(self.op, Op) else 2
-        shapes_arr = spatial_shape_of(sample, nd)
+        shapes_arr = self.op._sample_shape(sample) if isinstance(self.op, Op) else spatial_shape_of(sample, 2)
         params = self.draw(rng, shapes_arr)
         return self.apply(sample, params, 0, record_params=record_params)
 
@@ -1325,12 +1314,12 @@ class RandomChoice:
 
         if params is None:
             rng = np.random.default_rng() if rng is None else rng
-            nd = self.ops[0]._spatial_ndim(xs[0] if len(xs) > 0 else xs) if isinstance(self.ops[0], Op) else 2
-            shapes_arr = (
-                np.broadcast_to(np.array(xs.shape[-nd:], dtype=np.int64), (len(xs), nd)).copy()
-                if hasattr(xs, "shape") and len(xs.shape) > nd
-                else np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
-            )
+            if isinstance(self.ops[0], Op):
+                shapes_arr = self.ops[0]._batch_shapes(xs)
+            elif hasattr(xs, "shape") and len(xs.shape) > 2:
+                shapes_arr = np.broadcast_to(np.array(xs.shape[-2:], dtype=np.int64), (len(xs), 2)).copy()
+            else:
+                shapes_arr = np.concatenate([spatial_shape_of(x, 2) for x in xs], axis=0)
             params = self.draw(rng, shapes_arr)
         items = [
             self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
@@ -1350,8 +1339,7 @@ class RandomChoice:
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
             return self.apply(sample, params, 0, record_params=record_params)
-        nd = self.ops[0]._spatial_ndim(sample) if isinstance(self.ops[0], Op) else 2
-        shapes_arr = spatial_shape_of(sample, nd)
+        shapes_arr = self.ops[0]._sample_shape(sample) if isinstance(self.ops[0], Op) else spatial_shape_of(sample, 2)
         params = self.draw(rng, shapes_arr)
         return self.apply(sample, params, 0, record_params=record_params)
 

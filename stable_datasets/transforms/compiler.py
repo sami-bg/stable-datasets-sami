@@ -230,7 +230,7 @@ def _run_steps(
                 in_spatial = (
                     tuple(int(d) for d in val.shape[-nd:]) if (orig is not None and hasattr(val, "shape")) else ()
                 )
-                res = op.apply(val, p, i, origin=orig, interpolation=interps[k])
+                res = op.apply(val, p, i, origin=orig, key=op.sources[k], interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -295,7 +295,7 @@ def _run_steps_batch(
                 s_idx = in_slots[k]
                 t_idx = out_slots[k]
                 val = slots[s_idx]
-                res = op.apply_batch_tensor(val, p, interpolation=interps[k])
+                res = op.apply_batch_tensor(val, p, key=op.sources[k], interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -387,6 +387,12 @@ class CompiledPipeline:
     root_is_compose: bool
     output_template: _OutputNode
     record_params: bool = False
+    fast_path: tuple[Any, Any] | None = None
+
+    @property
+    def fast_path_name(self) -> str | None:
+        """Name of the statically matched Site-2 fast path, if any."""
+        return None if self.fast_path is None else self.fast_path[0].name
 
     @property
     def num_slots(self) -> int:
@@ -533,11 +539,12 @@ class CompiledPipeline:
         *,
         rng: np.random.Generator | None = None,
         record_params: bool | None = None,
+        compile: bool = False,
     ) -> dict[str, Any]:
         """Apply this compiled pipeline directly to a pre-loaded CPU or GPU tensor batch dict (no disk decode).
 
-        Runs vectorized PyTorch ops through integer slots on the batch's current device, preserving any extra
-        passthrough keys (e.g. ``reward``, ``label``, ``done``) that are not consumed by the pipeline.
+        Runs matched Site-2 fast paths (or vectorized PyTorch ops through integer slots) on the batch's
+        current device, preserving any extra passthrough keys (e.g. ``reward``, ``label``, ``done``).
         """
         if (
             not isinstance(batch, Mapping)
@@ -552,10 +559,14 @@ class CompiledPipeline:
             shapes = _shapes_from_batch(self.transform, batch)
             params = self.draw(rng, shapes)
 
+        rec = self.record_params if record_params is None else bool(record_params)
+        if self.fast_path is not None:
+            entry, spec = self.fast_path
+            return entry.runner(batch, spec, params, compile=compile, record_params=rec)
+
         slots = self.ingest(batch)
         _run_steps_batch(self.steps, slots, params, n, is_compose=self.root_is_compose)
 
-        rec = self.record_params if record_params is None else bool(record_params)
         if rec:
             p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
             if isinstance(self.transform, Op):
@@ -675,6 +686,11 @@ def compile_pipeline(
     bindings = tuple((parse_path(k), table.intern(k)) for k in req_inputs)
     rec = getattr(node, "record_params", False) if record_params is None else bool(record_params)
 
+    from ..fast.audio import match_audio_fast_path
+    from ..fast.timeseries import match_timeseries_fast_path
+
+    matched_fast = match_audio_fast_path(node) or match_timeseries_fast_path(node)
+
     return CompiledPipeline(
         transform=node,
         slot_names=table.names,
@@ -683,4 +699,5 @@ def compile_pipeline(
         root_is_compose=isinstance(node, Compose),
         output_template=template,
         record_params=rec,
+        fast_path=matched_fast,
     )

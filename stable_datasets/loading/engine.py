@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
-from ..transforms._paths import get_path, has_path, spatial_shape_of
+from ..transforms._paths import get_path, has_path
 from ..transforms.compiler import CompiledPipeline, compile_pipeline
 from ..transforms.explain import ExplainReport
 from ..transforms.explain import explain as explain_transform
@@ -184,9 +184,11 @@ def build_batch(
 
 
 def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
-    """Infer ``(B, ndim)`` spatial shapes for every external source key across decoded sample dicts."""
+    """Infer ``(B, ndim)`` spatial/temporal shapes for every external source key across decoded sample dicts."""
+    from ..transforms.ops import FittedOp
+
     raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
-    ndim_by_key: dict[str, int] = {}
+    op_by_key: dict[str, Op] = {}
 
     def _visit(node: Any) -> None:
         if isinstance(node, Compose):
@@ -202,13 +204,15 @@ def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) ->
                 _visit(sub)
         elif isinstance(node, Op):
             for src in node.sources:
-                if src not in ndim_by_key and samples and has_path(samples[0], src):
-                    ndim_by_key[src] = node._spatial_ndim(get_path(samples[0], src))
+                if samples and has_path(samples[0], src):
+                    prev = op_by_key.get(src)
+                    if prev is None or (isinstance(prev, FittedOp) and not isinstance(node, FittedOp)):
+                        op_by_key[src] = node
 
     _visit(raw)
     out: dict[str, np.ndarray] = {}
-    for k, nd in ndim_by_key.items():
-        out[k] = np.concatenate([spatial_shape_of(get_path(s, k), nd) for s in samples], axis=0)
+    for k, op in op_by_key.items():
+        out[k] = np.concatenate([op._sample_shape(get_path(s, k), key=k) for s in samples], axis=0)
     return out
 
 
