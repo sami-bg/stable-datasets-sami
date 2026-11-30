@@ -5,6 +5,10 @@ memory when workers are used, so a persistent worker pool sees the epoch / windo
 ``iter()`` without being restarted.
 """
 
+import atexit
+import os
+import sys
+
 import torch
 
 from .engine import (
@@ -12,10 +16,12 @@ from .engine import (
     build_dataset_batch,
     build_dataset_batch_staged,
     fetch_batch_bytes,
+    prepare_site2,
     stage_codec_hybrid,
     torch_default_convert,
 )
-from .stages import StagedBatch, check_worker_stage_cpu
+from .plan import prepare_decode
+from .stages import StagedBatch, check_worker_stage_cpu, pack_staged
 
 
 def make_control(epoch: int, start: int, stop: int | None, *, shared: bool) -> torch.Tensor:
@@ -31,6 +37,31 @@ def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None) 
 def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None]:
     epoch, start, stop = (int(v) for v in ctrl.tolist())
     return epoch, start, None if stop < 0 else stop
+
+
+def _exit_without_native_teardown() -> None:
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
+def worker_init(worker_id: int) -> None:
+    """``DataLoader`` ``worker_init_fn``: make a worker leave through ``os._exit`` once Python's own cleanup is done.
+
+    ``multiprocessing`` has already flushed the worker's queues and finalizers by the time ``atexit`` handlers run.
+    What remains is the interpreter's module teardown, during which native thread pools of the libraries a worker
+    imports (Lance's runtime, Arrow, OpenMP, numba) can still be running: ``std::terminate`` then aborts the worker
+    (``terminate called without an active exception``) and the parent reports it as ``killed by signal: Aborted`` when
+    ``close()`` stops workers mid-epoch.
+    """
+    atexit.register(_exit_without_native_teardown)
+
+
+def _handoff(staged):
+    """Pack a staged batch's small tensors into one shared-memory buffer when it is about to cross a process boundary."""
+    if torch.utils.data.get_worker_info() is None or not isinstance(staged, StagedBatch):
+        return staged
+    return pack_staged(staged)
 
 
 def _for_worker_ipc(batch, backend):
@@ -66,12 +97,13 @@ class PlanBatches(torch.utils.data.IterableDataset):
         layout=None,
         stage="all",
         hybrid=None,
+        fused_views=True,
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
         self.seed, self.ctrl, self.key = seed, ctrl, key
         self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
         self.backend, self.layout, self.stage = backend, layout, stage
-        self.hybrid = hybrid
+        self.hybrid, self.fused_views = hybrid, fused_views
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
@@ -82,26 +114,35 @@ class PlanBatches(torch.utils.data.IterableDataset):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             view_dev = "jax" if self.backend == "jax" else "cpu"
             decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
-            view_fast, _, view_plan = _select_site2_view(self.planner.chain, view_dev, self.reference, modality=mod)
+            view_fast, _, view_plan = _select_site2_view(
+                self.planner.chain, view_dev, not self.fused_views, modality=mod
+            )
 
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid
         hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage == "hybrid" else None
+        bytes_decode = _select_site1_decode(self.planner, "cpu", self.reference) if self.stage == "bytes" else None
+        bytes_views = None
+        if self.stage == "bytes" and self.fused_views and not self.reference:
+            mod = _infer_loader_modality(self.planner, None, self.planner.chain)
+            bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
         while stop is None or b < stop:
             if self.stage == "hybrid":
-                yield stage_codec_hybrid(
-                    self.planner,
-                    self.source,
-                    self.hybrid,
-                    self.batch_size,
-                    self.seed,
-                    b,
-                    self.key,
-                    epoch=epoch,
-                    drop_last=self.drop_last,
-                    pad_value=self.pad_value,
-                    decode_fast=hybrid_decode,
+                yield _handoff(
+                    stage_codec_hybrid(
+                        self.planner,
+                        self.source,
+                        self.hybrid,
+                        self.batch_size,
+                        self.seed,
+                        b,
+                        self.key,
+                        epoch=epoch,
+                        drop_last=self.drop_last,
+                        pad_value=self.pad_value,
+                        decode_fast=hybrid_decode,
+                    )
                 )
             elif self.stage == "bytes":
                 plan, buf, piece_start = fetch_batch_bytes(
@@ -114,15 +155,27 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     reference=self.reference,
                     drop_last=self.drop_last,
                 )
-                staged = StagedBatch(
-                    "codec",
-                    index=b,
-                    plan=plan,
-                    buf=torch.from_numpy(buf),
-                    piece_start=torch.from_numpy(piece_start),
-                )
+                prepared = prepare_decode(plan, self.planner, buf, piece_start, bytes_decode)
+                if prepared is None:
+                    staged = StagedBatch(
+                        "codec",
+                        index=b,
+                        plan=plan,
+                        buf=torch.from_numpy(buf),
+                        piece_start=torch.from_numpy(piece_start),
+                    )
+                else:
+                    staged = StagedBatch(
+                        "codec",
+                        index=b,
+                        plan=plan.slim(),
+                        buf=torch.from_numpy(buf),
+                        piece_start=torch.zeros(0, dtype=torch.int64),
+                        canvas=prepared.to_tensors() if hasattr(prepared, "to_tensors") else prepared,
+                        views=prepare_site2(plan, self.planner, prepared, bytes_views),
+                    )
                 check_worker_stage_cpu(staged, stage="fetch")
-                yield staged
+                yield _handoff(staged)
             else:
                 batch = build_batch(
                     self.planner,
@@ -141,11 +194,12 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     view_plan=view_plan,
                     backend=self.backend,
                     layout=self.layout,
+                    fused_views=self.fused_views,
                 )
                 if self.stage == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
                     check_worker_stage_cpu(staged, stage="codec batch")
-                    yield staged
+                    yield _handoff(staged)
                 else:
                     yield _for_worker_ipc(batch, self.backend)
             b += nw
@@ -172,7 +226,7 @@ class DatasetPlanBatches(torch.utils.data.IterableDataset):
         b = start + wid
         while stop is None or b < stop:
             if self.stage == "cuda":
-                yield build_dataset_batch_staged(spec, b)
+                yield _handoff(build_dataset_batch_staged(spec, b))
             else:
                 yield _for_worker_ipc(build_dataset_batch(spec, b), spec.backend)
             b += nw
