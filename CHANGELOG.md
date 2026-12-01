@@ -1,5 +1,27 @@
 # Unreleased
 
+- Elastic exact-step preemption resume on `PlanLoader` (`docs/source/introduction/resume.rst`)
+  - `PlanLoader.state_dict()` / `load_state_dict(state)`: a plain JSON / pickle-safe dict (`version`, `epoch`,
+    `samples_consumed`, `seed`, `world_size`, `rank`, `batch_size`, ...) that fits Lightning's
+    `DataModule.state_dict()` / `load_state_dict()`. `samples_consumed` counts samples **yielded to the caller**, never the
+    batches prefetched by workers or the CUDA stream. A resumed run yields the remaining batches bit-for-bit, on the dataset
+    path and the planner / `FAST` path, with `workers=0` or spawned workers, CPU or `device="cuda"`, whatever
+    `num_workers`, `batch_size` or `world_size` it restarts with
+  - `set_epoch(e)` is idempotent on a restored mid-epoch state (`e` equal to the restored epoch keeps
+    `samples_consumed`; another epoch starts from 0); once the resumed epoch finishes, the next `iter()` starts
+    `epoch + 1` from 0
+  - `EpochSampler` cursor: `epoch_rows` / `batch_rows` / `shard_size` / `num_batches` take a global `cursor` (consumed
+    positions in the `(seed, epoch)` permutation); the rest of the permutation is dealt to the current ranks, so ranks
+    cover it exactly once after a `world_size` or `batch_size` change; new `epoch_positions` / `batch_positions`
+  - transform randomness is stateless per sample, keyed on `(seed, epoch, sample_pos, draw_counter, sub_index)` with
+    `sample_pos` the sample's position in the epoch permutation, instead of one generator per batch: independent of
+    `num_workers`, `batch_size`, `world_size` and the resume point. A vectorized counter-based SplitMix64 `CounterRng`
+    (`stable_datasets.loading._rng`) is the `rng` `Op.draw` receives, so `draw` stays one vectorized NumPy call per op
+    (0.5 ms to 1.4 ms per 128 to 256-sample batch of the 2x224+6x96 MultiView instead of 0.5 ms; 0.1 ms to 0.2 ms for a
+    four-op chain). **This changes the augmentation stream of a given `seed`.** A custom `draw` that calls an RNG method
+    `CounterRng` lacks (`permutation`, `shuffle`, scalar draws) falls back to one `Generator` per sample, about 50 times
+    slower. `profiling/planner_microbench.py` reports `draw_batch` / `draw_counter` / `draw_per_gen`
+
 - Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
   - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",
     "fused_views"}` on `ds.loader(...)` / `PlanLoader` (`stable_datasets.loading.optimize`). `exact` (default) is
