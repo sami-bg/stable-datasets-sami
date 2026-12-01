@@ -17,6 +17,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any
 
+from ..fallbacks import PerformanceWarning
 from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .compose import Compose
 from .multiview import MultiView
@@ -51,8 +52,9 @@ class FusionBreakWarning(UserWarning):
     """
 
 
-class CompileFallbackWarning(RuntimeWarning):
-    """Emitted when ``Compose(..., compile_custom_ops=True)`` cannot compile a callable and runs it eagerly."""
+class CompileFallbackWarning(PerformanceWarning, RuntimeWarning):
+    """Emitted when ``Compose(..., compile_custom_ops=True)`` cannot compile a callable and runs it eagerly (a
+    ``PerformanceWarning``, once per reason)."""
 
 
 _VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize)
