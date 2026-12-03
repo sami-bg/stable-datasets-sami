@@ -213,4 +213,7 @@ def test_channels_first_clips_and_unsupported_inputs():
     assert cpu.dense_clips(last[:, 0], geo, True, info) is None
     assert cpu.dense_clips(last[:0], geo, True, info) is None
     assert cpu.dense_clips(last.numpy(), geo, True, info) is None
-    assert cpu.tubelet_tokens(last, geo, True, _info(b, 16, 16, rng, contrast=True), np.zeros((b, 1), np.int64), 2) is None
+    assert (
+        cpu.tubelet_tokens(last, geo, True, _info(b, 16, 16, rng, contrast=True), np.zeros((b, 1), np.int64), 2)
+        is None
+    )

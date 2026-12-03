@@ -1,5 +1,19 @@
 # Unreleased
 
+- Video CPU Site-2 on the fused numba views, and the overnight cross-PR seams
+  (`stable_datasets/fast/views/cpu.py`, `stable_datasets/fast/views/runners.py`, `stable_datasets/codecs/video.py`,
+  `stable_datasets/tests/fast/test_cpu_video_views.py`)
+  - dense clips and sparse tubelet `PatchMask` run on the CPU through `view_dense_clips` / `view_sparse_clips` /
+    `view_tubelets`: bilinear `roi_align` (the GPU / reference coordinate math, within 1/255), flip, color jitter,
+    grayscale, solarize, normalize and the direct tubelet gather from the uint8 canvas are one pass into the final
+    output, with no float `[B, T, 3, H, W]` intermediate; a clip's frames share one box / flip / jitter draw, so the taps
+    are computed once per clip; outputs are allocated in shared memory inside `DataLoader` workers
+  - the resample uses 4-row fused vertical passes and unsigned-index horizontal taps (about 16x and 2x faster than the
+    first fused version); `yuv420_to_rgb_into` caches chroma-row blends (bit-identical output)
+  - unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D`: the `ts1d` kernel (`_fold_stage` / `_fold_run`),
+    `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+  - `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
+
 - Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
   round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
   `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,

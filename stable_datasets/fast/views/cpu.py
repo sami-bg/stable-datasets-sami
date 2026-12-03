@@ -676,7 +676,9 @@ def sparse_clips(src, geometry, ch_last: bool, info):
     ph, pw = info["patch_hw"]
     idx = np.ascontiguousarray(info["patch_idx"], np.int64)
     out, arr = _empty_out((*canvas.shape[:2], idx.shape[1], 3, ph, pw))
-    view_sparse_clips(canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, arr)
+    view_sparse_clips(
+        canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, arr
+    )
     return out
 
 
