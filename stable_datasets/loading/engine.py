@@ -63,6 +63,7 @@ from .stages import (
     check_prefix_cuda_free,
     check_worker_stage_cpu,
     hoist_window_ops,
+    pin_ahead,
     prefetch_cuda,
     split_cpu_prefix,
     to_device,
@@ -2141,7 +2142,7 @@ class PlanLoader:
                 "worker_init_fn": worker_init,
             }
         return torch.utils.data.DataLoader(
-            data, batch_size=None, num_workers=self.workers, pin_memory=self.pin_memory, **kw
+            data, batch_size=None, num_workers=self.workers, pin_memory=self.pin_memory and not self.cuda, **kw
         )
 
     def _finish_staged(self, staged: StagedBatch, device: Any) -> Any:
@@ -2216,6 +2217,8 @@ class PlanLoader:
             device = torch.device("cuda", torch.cuda.current_device())
         with torch.cuda.device(device):
             batches = iter(loader)
+        if self.pin_memory and torch.cuda.is_available():
+            batches = pin_ahead(batches, device)
         yield from prefetch_cuda(
             batches, lambda staged: self._finish_staged(staged, device), device, streams=self._cuda_streams
         )

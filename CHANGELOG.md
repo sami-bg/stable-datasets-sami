@@ -1,5 +1,19 @@
 # Unreleased
 
+- EEG / `ts1d` on `device="cuda"`: no stream-synchronising copies and a smaller supply bottleneck
+  (`stable_datasets/fast/timeseries.py`, `stable_datasets/loading/stages.py`, `stable_datasets/loading/series.py`,
+  `stable_datasets/storage/series_pack.py`, `stable_datasets/tests/fast/test_ts1d_device.py`,
+  `stable_datasets/tests/loading/test_pin_ahead.py`)
+  - every per-batch parameter of a fused chain (starts, noise seeds and std, scale factors, `patch_idx`, norm weight and
+    bias) rides the one packed pinned `stage_trailing` upload instead of a pageable `torch.as_tensor` each, and the
+    fitted-scaler statistics and the NanFill constant no longer build device tensors from host scalars
+  - a 1D `PatchMask` chain ships only the kept patches (a quarter of the bytes at 75% masking): the worker computes the
+    NanFill / `InstanceNorm1D` statistics over the full window, gathers the patches into a shared-memory batch, and the
+    device applies the affine, noise and mask-value steps to the gathered patches
+  - `SeriesPack.read` allocates a dense hand-off window in shared memory in the worker, so nothing is copied when the
+    batch is put on the result queue; a CUDA loader pins batches on a small thread pool (`pin_ahead`) instead of the
+    `DataLoader` pin thread, so the copies out of shared memory overlap
+
 - Video CPU Site-2 on the fused numba views, and the overnight cross-PR seams
   (`stable_datasets/fast/views/cpu.py`, `stable_datasets/fast/views/runners.py`, `stable_datasets/codecs/video.py`,
   `stable_datasets/tests/fast/test_cpu_video_views.py`)
