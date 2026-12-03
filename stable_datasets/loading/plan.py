@@ -11,6 +11,7 @@ byte ranges; ranges of one file close together are merged into one read.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -40,6 +41,8 @@ def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
         return Regions.full(shapes)
     if isinstance(chain, CompiledPipeline):
         return _chain_regions(chain.transform, params, shapes)
+    if isinstance(chain, Compose) and len(chain.sources) > 1:
+        return _paired_regions(chain, params, shapes)
     if isinstance(chain, Combinator):
         return chain.regions(params, shapes=shapes)
     if isinstance(chain, Op):
@@ -47,6 +50,16 @@ def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
         return chain.regions(params, Regions.full(out_s), shapes)
     # Fallback for custom chain objects implementing .region(params)
     return Regions.from_boxes(chain.region(params))
+
+
+def _paired_regions(chain: Compose, params: Any, shapes: np.ndarray) -> Regions:
+    """The regions every aligned array of a multi-source chain needs: one codec fetches them all by the same plan, so
+    an array a sparse mask never reads (an image and its segmentation) still gets the chunks the others do not."""
+    per = [chain.regions(params, shapes=shapes, source=s) for s in chain.sources]
+    first = per[0]
+    if all(r.kind == first.kind and np.array_equal(r.boxes, first.boxes) for r in per[1:]):
+        return first
+    return Regions.union(per)
 
 
 def _find_tubelet(chain: Any, params: Any):
@@ -474,11 +487,26 @@ class Planner:
         return idx, int(op.tubelet_size), p["_grid_hw"]
 
 
-def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
-    """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads."""
+_scratch = threading.local()
+
+
+def _scratch_buffer(n: int) -> np.ndarray:
+    """A thread-owned byte buffer of at least ``n`` bytes, reused across batches: a fresh multi-megabyte allocation is
+    mmap'd and page-faulted on every batch, which costs as much as the read it receives."""
+    buf = getattr(_scratch, "buf", None)
+    if buf is None or buf.size < n:
+        buf = _scratch.buf = np.empty(max(n, 1 << 20) + (n >> 2), np.uint8)
+    return buf[:n]
+
+
+def fetch(plan: Plan, source, *, reuse: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads.
+
+    ``reuse=True`` reads into a buffer the calling thread keeps between calls: the caller must be done with the bytes
+    (and hold no view of them) before it fetches again."""
     r = plan.reads
     at = np.concatenate(([0], np.cumsum(r.size)))
-    buf = np.empty(int(at[-1]), np.uint8)
+    buf = _scratch_buffer(int(at[-1])) if reuse else np.empty(int(at[-1]), np.uint8)
     if len(r.size) == 0:
         return buf, np.empty(0, dtype=np.int64)
     if hasattr(source, "read_into"):

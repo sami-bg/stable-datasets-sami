@@ -30,7 +30,7 @@ from ..fallbacks import active_fallbacks, warn_once
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
-from ..fast.volume import execute_regions
+from ..fast.volume import execute_regions, fused_batch, fused_batch_gpu
 from ..sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
@@ -381,6 +381,8 @@ def _finalize_batch_backend(
                 if node.ndim == 5:
                     return node.permute(0, 1, 3, 4, 2)
                 if node.ndim == 6:
+                    if modality == "vol3d":
+                        return node.permute(0, 1, 3, 4, 5, 2)
                     return node.permute(0, 1, 2, 4, 5, 3)
             elif modality == "vol3d" and node.ndim == 5:
                 return node.permute(0, 2, 3, 4, 1)
@@ -453,14 +455,15 @@ def fetch_batch_bytes(
     drop_last: bool = False,
     cursor: int = 0,
     plan: Plan | None = None,
+    reuse: bool = False,
 ) -> tuple[Plan, np.ndarray, np.ndarray]:
     """CPU stage of codec-plan mode: plan batch ``b`` (unless ``plan`` already is it) and read its compressed bytes
-    (no decode)."""
+    (no decode). ``reuse`` reads into the thread's scratch buffer (see ``fetch``)."""
     if plan is None:
         plan, _ = _plan_for_batch(
             planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
         )
-    buf, piece_start = fetch(plan, source)
+    buf, piece_start = fetch(plan, source, reuse=reuse)
     return plan, buf, piece_start
 
 
@@ -513,6 +516,7 @@ def decode_batch_bytes(
     prepared: Any = None,
     views: Any = None,
     fused_views: bool = True,
+    gpu_output: bool = False,
 ) -> dict:
     """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
 
@@ -530,6 +534,18 @@ def decode_batch_bytes(
     use_views = fused_views and not reference
     if view_plan is None and use_views and planner.chain is not None:
         view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
+
+    if mod == "vol3d" and use_views and device == "cpu" and eff_backend == "torch":
+        fast_res = None
+        if gpu_output and getattr(planner.codec, "gpu", False) and _in_main_process():
+            fast_res = fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, "cuda")
+        if fast_res is None:
+            fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+        if fast_res is not None:
+            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
+            return _finalize_batch_backend(
+                wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
+            )
 
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
@@ -593,6 +609,7 @@ def build_batch(
     fused_views: bool = True,
     cursor: int = 0,
     plan: Plan | None = None,
+    gpu_output: bool = False,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, buf, piece_start = fetch_batch_bytes(
@@ -606,6 +623,7 @@ def build_batch(
         drop_last=drop_last,
         cursor=cursor,
         plan=plan,
+        reuse=getattr(planner.codec, "name", None) == "volume-chunks",
     )
     return decode_batch_bytes(
         planner,
@@ -623,7 +641,14 @@ def build_batch(
         backend=backend,
         layout=layout,
         fused_views=fused_views,
+        gpu_output=gpu_output,
     )
+
+
+def _in_main_process() -> bool:
+    import torch
+
+    return torch.utils.data.get_worker_info() is None
 
 
 def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
@@ -2430,7 +2455,9 @@ class PlanLoader:
                 )
                 t1 = time.perf_counter()
 
-                buf, piece_start = fetch(plan, self.source)
+                buf, piece_start = fetch(
+                    plan, self.source, reuse=getattr(self.planner.codec, "name", None) == "volume-chunks"
+                )
                 t2 = time.perf_counter()
 
                 bytes_read += int(plan.reads.size.sum()) if len(plan.reads.size) else 0
@@ -2443,6 +2470,26 @@ class PlanLoader:
                     u1 = int(rec.ragged_off[r_idx + 1])
                     total_units += u1 - u0
                     full_record_bytes += int(h_sz) + int(rec.ragged[u0:u1].sum())
+
+                fused = None
+                if (
+                    not self.reference
+                    and self.fused_views
+                    and self.exec_device == "cpu"
+                    and self.array_backend == "torch"
+                    and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
+                ):
+                    fused = fused_batch(plan, planner, buf, piece_start, self._view_plan, plan.params)
+                if fused is not None:
+                    t3 = t4 = time.perf_counter()
+                    _wrap_codec_fast_output(fused, plan, b, self.key)
+                    t5 = time.perf_counter()
+                    total_samples += len(plan)
+                    plan_s += t1 - t0
+                    io_s += t2 - t1
+                    decode_s += t3 - t2
+                    collate_s += t5 - t4
+                    continue
 
                 canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
                     plan, planner, buf, piece_start, decode_fast=self.decode_fast, device=self.exec_device
@@ -2479,13 +2526,30 @@ class PlanLoader:
                     if decoded is None:
                         assert canvas is not None
                         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-                    xs = [
-                        _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))
-                    ]
+                    vol_res = None
+                    if (
+                        not self.reference
+                        and self.fused_views
+                        and self._view_plan is not None
+                        and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
+                    ):
+                        vol_res = execute_regions(decoded, self._view_plan, eff_params, eff_origin)
+                    xs = (
+                        []
+                        if vol_res is not None
+                        else [
+                            _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i])
+                            for i in range(len(plan))
+                        ]
+                    )
                     _sync()
                     t4 = time.perf_counter()
 
-                    collated_c = _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    collated_c = (
+                        _wrap_codec_fast_output(vol_res, plan, b, self.key)
+                        if vol_res is not None
+                        else _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    )
                     _block_jax(
                         _finalize_batch_backend(
                             collated_c,

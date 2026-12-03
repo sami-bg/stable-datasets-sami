@@ -1,5 +1,34 @@
 # Unreleased
 
+- Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
+  round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
+  `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,
+  `stable_datasets/tests/storage/test_volume_gpu.py`)
+  - CPU: touched chunks are decompressed once into a per-thread arena (libzstd through ctypes, GIL released) and the crop,
+    flips, cast, scalar `Normalize` (bit-exact lookup table for 1- and 2-byte dtypes) and the `PatchMask3D` cubelet gather
+    are written straight into the output tensors, which workers allocate in shared memory; the old per-axis gather path
+    stays as the fallback (no C compiler, unsupported dtype or pipeline)
+  - GPU: `vol3d` Site-2 kernels build crop and cubelet indices on the device from one packed pinned upload (no
+    `(B, S, P)` host index, no pageable copies, no `.all()` sync); `gpu_decode=True` decompresses with nvcomp into one
+    device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU
+  - `profiling/vol3d_bench.py`: dense and masked 3D benchmark against Torch mmap / full / patch-only / zstd baselines
+
+- 3D volumetric patch masking and one unified `PatchMask` (`docs/source/introduction/volume_storage.rst`,
+  `stable_datasets/tests/storage/test_volume_patch_mask.py`, `stable_datasets/tests/transforms/test_patch_mask_unified.py`)
+  - `PatchMask` is the single patch-masking primitive for 1D (`ts1d` series windows), 2D (`img2d`), video (tubelets)
+    and 3D (`vol3d` cubelets); the number of patch axes is `dims` (inferred from the length of a tuple `patch_size`, `2`
+    for an int). `PatchMask1D`, `PatchMask2D` and `PatchMask3D` are thin subclasses that only pin `dims` (no duplicated
+    implementation); `PatchMask1D` keeps its constructor arguments (`patch_size`, `keep_ratio`, `num_keep`,
+    `block_size`, `flatten`, `time_axis`, ...), signature and draws
+  - `block_size` (int or per axis, in patches) keeps whole aligned blocks in every dimension: 3D block masks for I-JEPA
+    next to 3D random masks for MAE
+  - Site 1: a `VolumeStorage` pipeline ending in a 3D `PatchMask` reads and decompresses only the chunks that
+    intersect a kept cubelet (`explain(analyze=True)` reports the byte and unit ratios); an aligned volume and its mask
+    read the union of both footprints; the crops are origin-aware, so the reference chain also runs on a sparse decode
+  - Site 2: `vol3d.sparse_patches` (torch CPU and CUDA entries) fuses flips, the crop offset, `Normalize` / fitted
+    scalers and the cubelet gather without materializing dropped patches; equal to `reference=True` within 1e-5 and
+    deterministic under the counter RNG, `EpochSampler` and preemption resume
+
 - M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
   a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,
   `stable_datasets/tests/storage/test_reencode.py`)
