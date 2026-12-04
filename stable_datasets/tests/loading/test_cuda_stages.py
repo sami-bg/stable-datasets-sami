@@ -26,6 +26,7 @@ from stable_datasets.loading._batches import make_control, write_control
 from stable_datasets.loading.stages import (
     StagedBatch,
     check_worker_stage_cpu,
+    pin_ahead,
     prefetch_cuda,
     split_cpu_prefix,
     unpack_staged,
@@ -278,7 +279,7 @@ def test_data_loader_is_cpu_with_spawn_persistent_pinned_options(tmp_path, fake_
     ds = _image_ds(tmp_path, n=8)
     loader = ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2, prefetch=3)
     dl = loader._build_data_loader()
-    assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and dl.pin_memory
+    assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and not dl.pin_memory
     assert dl.multiprocessing_context.get_start_method() == "spawn"
     assert dl.dataset.stage == "cuda"
 
@@ -754,8 +755,9 @@ def test_cuda_workers_ship_pinned_tensors_and_never_initialize_cuda(tmp_path):
     ds = _image_ds(tmp_path, n=12)
     loader = ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2)
     dl = loader._build_data_loader()
+    assert not dl.pin_memory
     write_control(loader._ctrl, 0, 0, 3)
-    for staged in dl:
+    for staged in pin_ahead(iter(dl), "cuda"):
         assert staged.kind == "view" and staged.src["image"].is_pinned()
         assert not staged.src["image"].is_cuda
     _stop(dl)

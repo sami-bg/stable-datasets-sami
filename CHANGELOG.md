@@ -1,5 +1,43 @@
 # Unreleased
 
+- Unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D` (`stable_datasets/fast/timeseries.py`,
+  `stable_datasets/transforms/explain.py`, `stable_datasets/tests/loading/test_series_site1.py`): the `ts1d` kernel
+  (`_fold_stage` / `_fold_run`), `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+- EEG / `ts1d` on `device="cuda"`: no stream-synchronising copies and a smaller supply bottleneck
+  (`stable_datasets/fast/timeseries.py`, `stable_datasets/loading/stages.py`, `stable_datasets/loading/series.py`,
+  `stable_datasets/storage/series_pack.py`, `stable_datasets/tests/fast/test_ts1d_device.py`,
+  `stable_datasets/tests/loading/test_pin_ahead.py`)
+  - every per-batch parameter of a fused chain (starts, noise seeds and std, scale factors, `patch_idx`, norm weight and
+    bias) rides the one packed pinned `stage_trailing` upload instead of a pageable `torch.as_tensor` each, and the
+    fitted-scaler statistics and the NanFill constant no longer build device tensors from host scalars
+  - a 1D `PatchMask` chain ships only the kept patches (a quarter of the bytes at 75% masking): the worker computes the
+    NanFill / `InstanceNorm1D` statistics over the full window, gathers the patches into a shared-memory batch, and the
+    device applies the affine, noise and mask-value steps to the gathered patches
+  - `SeriesPack.read` allocates a dense hand-off window in shared memory in the worker, so nothing is copied when the
+    batch is put on the result queue; a CUDA loader pins batches on a small thread pool (`pin_ahead`) instead of the
+    `DataLoader` pin thread, so the copies out of shared memory overlap; only for batches of 16 MB or more
+    (`PIN_AHEAD_MIN_BYTES`, A6000 A/B: 1.26x at 32 MB), smaller ones keep `DataLoader(pin_memory=True)`, which won or
+    tied every 3-9 MB cell; a bare `device="cuda"` is resolved to `torch.cuda.current_device()` for the pin threads
+
+- Video CPU Site-2 on the fused numba views, and the overnight cross-PR seams
+  (`stable_datasets/fast/views/cpu.py`, `stable_datasets/fast/views/runners.py`, `stable_datasets/codecs/video.py`,
+  `stable_datasets/tests/fast/test_cpu_video_views.py`)
+  - dense clips and sparse tubelet `PatchMask` run on the CPU through `view_dense_clips` / `view_sparse_clips` /
+    `view_tubelets`: bilinear `roi_align` (the GPU / reference coordinate math, within 1/255), flip, color jitter,
+    grayscale, solarize, normalize and the direct tubelet gather from the uint8 canvas are one pass into the final
+    output, with no float `[B, T, 3, H, W]` intermediate; a clip's frames share one box / flip / jitter draw, so the taps
+    are computed once per clip; outputs are allocated in shared memory inside `DataLoader` workers
+  - the resample uses 4-row fused vertical passes and unsigned-index horizontal taps (about 16x and 2x faster than the
+    first fused version); `yuv420_to_rgb_into` caches chroma-row blends (bit-identical output)
+  - unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D`: the `ts1d` kernel (`_fold_stage` / `_fold_run`),
+    `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+  - CUDA loaders pin their batches through `pin_ahead` (3 threads): the volume chunk-bytes batch (shared or pinned
+    `empty_bytes` staging), the Restart-JPEG `JpegClipBatch` and the `H264Batch` are pinned whole, plain or packed, and
+    already-pinned staging is not copied again (`stable_datasets/tests/loading/test_pin_ahead_seams.py`)
+  - CPU view kernels compile with `fastmath={"nnan", "ninf", "nsz", "arcp"}` so a worker that loads a kernel from the
+    numba cache computes the bits of the process that compiled it
+  - `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
+
 - Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
   round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
   `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,
@@ -73,6 +111,15 @@
   - tests: slice table equals the store's clip table, numba RGB and `roi_align` parity, the data-movement kernels and
     buffer pool under Triton's interpreter, `@pytest.mark.gpu` end-to-end decode and loader parity
 
+- `ts1d` loader speed-up (EEG on the L40S 2x2 benchmark ran 0.26x of PyTorch on CPU)
+  - Site-1: a dataset loader whose chain starts with `RandomCrop1D` on a `Series` column reads only the window by byte
+    range from a flat `_series.*.bin` pack built once next to the Lance store (`storage/series_pack.py`,
+    `loading/series.py`); `PatchMask1D` after pointwise ops narrows the reads to the kept patches. The other columns
+    still come from Lance (`Storage.read_rows(..., columns=)`). `byte_ratio` is the window's share (0.25 for 1024 of
+    4000 steps), `io_ms` a few ms per 128-row batch instead of about 350
+  - Site-2: `ts1d.window_norm_aug` folds `NanFill`, `InstanceNorm1D`, `GaussianNoise`, `RandomScale` and a final
+    `PatchMask1D` into one in-cache pass (CPU) or one pass per batch (CUDA); `PatchMask1D` is `view_1d_fused`, not
+    `trailing_eager`, in `explain()`; the stateless noise stream is unchanged bit for bit but about 3x faster
 - M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
   a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,
   `stable_datasets/tests/storage/test_reencode.py`)

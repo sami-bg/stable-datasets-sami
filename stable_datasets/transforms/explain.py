@@ -42,7 +42,15 @@ from .ops import (
 from .random import RandomApply, RandomChoice
 from .signatures import match_ops_signature
 from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D
-from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
+from .timeseries import (
+    ChannelMask,
+    GaussianNoise,
+    InstanceNorm1D,
+    NanFill,
+    Pad1D,
+    RandomCrop1D,
+    RandomScale,
+)
 
 
 class FusionBreakWarning(UserWarning):
@@ -70,6 +78,10 @@ _AUDIO_TS_FUSABLE_TYPES = (
     TimeMask,
     FreqMask,
 )
+
+
+def _is_series_mask(op: Any) -> bool:
+    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet
 
 
 @dataclass(frozen=True)
@@ -196,7 +208,7 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
         return ("pad_1d", False, True, None, False)
     if isinstance(op, LogMelSpectrogram):
         return ("spectral_1d", False, True, None, False)
-    if isinstance(op, _AUDIO_TS_FUSABLE_TYPES):
+    if isinstance(op, _AUDIO_TS_FUSABLE_TYPES) or _is_series_mask(op):
         return ("view_1d_fused", getattr(op, "pointwise", False), True, None, False)
     if isinstance(op, (TokenMask, SpanMask)):
         return ("view_text_fused", getattr(op, "pointwise", False), True, None, False)
@@ -304,7 +316,18 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
             break
 
     sparse_decode_patches = False
-    if has_crop and crop_idx is not None:
+    mask_1d_idx = next((i for i, op in enumerate(branch.ops) if _is_series_mask(op)), None)
+    if (
+        has_crop
+        and crop_idx is not None
+        and mask_1d_idx is not None
+        and isinstance(branch.ops[crop_idx], RandomCrop1D)
+        and all(getattr(op, "pointwise", False) for op in branch.ops[crop_idx + 1 : mask_1d_idx])
+    ):
+        decode_site = "sparse_patches (RandomCrop1D <- PatchMask)"
+        partial_decode = True
+        sparse_decode_patches = True
+    elif has_crop and crop_idx is not None:
         if (
             has_patch_mask
             and not has_tubelet

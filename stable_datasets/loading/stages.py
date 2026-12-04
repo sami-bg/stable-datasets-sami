@@ -317,6 +317,44 @@ class _TorchCuda:
         return torch.cuda.current_stream(device)
 
 
+PIN_AHEAD_MIN_BYTES = 16 * 1024 * 1024
+"""Shipped bytes per batch from which :func:`pin_ahead` beats ``DataLoader(pin_memory=True)`` (A6000, 3-way A/B: 1.26x at
+32 MB; below 16 MB the DataLoader's own pin thread wins or ties: 1.00x-1.22x for 3-9 MB batches)."""
+
+
+def pin_ahead(source: Iterator[Any], device: Any, *, threads: int = 3) -> Iterator[Any]:
+    """``source``'s batches page-locked by ``threads`` threads in parallel, in order, ``threads`` batches ahead.
+
+    ``DataLoader(pin_memory=True)`` has one thread that receives every worker's batch and copies it into page-locked
+    memory, one batch at a time: receiving maps the worker's fresh shared memory (a page fault per 4 KB) and the copy
+    reads it, so for a 32 MB batch that thread alone takes about 14 ms and caps the loader near 70 batches per second
+    no matter how many workers run. Receiving stays in the caller's thread; the copies release the GIL and overlap.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+
+    dev = torch.device(device)
+    if dev.type == "cuda" and dev.index is None:  # set_device needs an index
+        dev = torch.device("cuda", torch.cuda.current_device())
+    pool = ThreadPoolExecutor(
+        threads,
+        thread_name_prefix="sds-pin",
+        initializer=torch.cuda.set_device if dev.type == "cuda" else None,
+        initargs=(dev,) if dev.type == "cuda" else (),
+    )
+    pending: deque[Any] = deque()
+    try:
+        for staged in source:
+            pending.append(pool.submit(staged.pin_memory))
+            if len(pending) >= threads:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def _record_stream(obj: Any, stream: Any) -> None:
     """Tell PyTorch's caching allocator that ``stream`` also reads every CUDA tensor in ``obj``."""
     if hasattr(obj, "record_stream") and getattr(obj, "is_cuda", False):
