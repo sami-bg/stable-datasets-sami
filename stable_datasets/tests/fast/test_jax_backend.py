@@ -80,6 +80,7 @@ from stable_datasets.transforms import (
     RandomGain,
     RandomResizedCrop,
     RandomScale,
+    Resize,
     Solarize,
     SpanMask,
     TimeMask,
@@ -280,6 +281,44 @@ def test_jax_default_layout_is_nhwc_and_torch_default_is_nchw():
     assert compiled.apply_batch(batch, params)["image"].shape == (3, 3, 32, 32)
     nhwc_torch = compiled.apply_batch(batch, params, layout="NHWC")["image"]
     assert isinstance(nhwc_torch, torch.Tensor) and nhwc_torch.shape == (3, 32, 32, 3)
+
+
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("norm", [Normalize(mean=(0.5,), std=(0.25,)), Normalize()], ids=["len1", "default3"])
+def test_normalize_on_one_channel_images_has_the_reference_channel_count_in_jax(norm, layout):
+    tf = Compose(RandomResizedCrop(32, scale=(0.4, 0.9)), Flip(p=0.5), norm)
+    compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
+    g = torch.Generator().manual_seed(3)
+    batch = {"image": torch.randint(0, 256, (3, 1, 40, 40), generator=g, dtype=torch.uint8)}
+    params = compiled.draw(np.random.default_rng(8), {"image": np.tile([40, 40], (3, 1))})
+    ref = compiled.apply_batch(batch, params, reference=True)["image"]
+    assert ref.shape[1] == (len(norm.mean) if len(norm.mean) > 1 else 1)
+    out = compiled.apply_batch(batch, params, backend="jax", layout=layout)["image"]
+    _assert_close(out, _to_layout(ref, layout, "image"), what=f"1-channel Normalize/{layout}")
+
+
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("tail", [(), (Normalize(source="image"),)], ids=["resize-flip", "resize-flip-normalize"])
+def test_paired_non_square_resize_then_flip_keeps_the_layout_in_jax(layout, tail):
+    both = ["image", "mask"]
+    tf = Compose(
+        Resize((9, 10), source=both, interpolation={"mask": "nearest"}), Flip(p=1.0, source=both), *tail
+    )  # fmt: skip
+    g = torch.Generator().manual_seed(0)
+    batch = {
+        "image": torch.randint(0, 256, (2, 3, 12, 14), generator=g, dtype=torch.uint8),
+        "mask": torch.randint(0, 7, (2, 1, 12, 14), generator=g, dtype=torch.int64),
+    }
+    top_sel, _, view_plan = select_view_fast(tf, device="jax", modality="img2d", reference=False)
+    assert top_sel is not None and top_sel.matched and top_sel.signature == ("img2d.paired_spatial",)
+    compiled = compile_pipeline(tf, input_keys=list(batch), warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(1), {k: np.tile([12, 14], (2, 1)) for k in both})
+    ref = compiled.apply_batch(batch, params, reference=True)
+    out = compiled.apply_batch(batch, params, backend="jax", layout=layout)
+    assert tuple(out["image"].shape) == ((2, 3, 9, 10) if layout == "NCHW" else (2, 9, 10, 3))
+    assert tuple(out["mask"].shape) == ((2, 1, 9, 10) if layout == "NCHW" else (2, 9, 10, 1))
+    for key in both:
+        _assert_close(out[key], _to_layout(ref[key], layout, "image"), what=f"{key}/{layout}")
 
 
 def test_apply_batch_accepts_nhwc_jax_arrays_as_input():
