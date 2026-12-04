@@ -2245,8 +2245,18 @@ class PlanLoader:
             batches = iter(loader)
         if self.pin_memory and torch.cuda.is_available():
             batches = pin_ahead(batches, device)
+
+        def check_deferred() -> None:
+            from ..fast.video_decode import finish_deferred_h264
+
+            finish_deferred_h264(device)
+
         yield from prefetch_cuda(
-            batches, lambda staged: self._finish_staged(staged, device), device, streams=self._cuda_streams
+            batches,
+            lambda staged: self._finish_staged(staged, device),
+            device,
+            streams=self._cuda_streams,
+            on_done=check_deferred,
         )
 
     def materialize(
