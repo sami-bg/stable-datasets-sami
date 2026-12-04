@@ -1,5 +1,35 @@
 # Unreleased
 
+- Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
+  round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
+  `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,
+  `stable_datasets/tests/storage/test_volume_gpu.py`)
+  - CPU: touched chunks are decompressed once into a per-thread arena (libzstd through ctypes, GIL released) and the crop,
+    flips, cast, scalar `Normalize` (bit-exact lookup table for 1- and 2-byte dtypes) and the `PatchMask3D` cubelet gather
+    are written straight into the output tensors, which workers allocate in shared memory; the old per-axis gather path
+    stays as the fallback (no C compiler, unsupported dtype or pipeline)
+  - GPU: `vol3d` Site-2 kernels build crop and cubelet indices on the device from one packed pinned upload (no
+    `(B, S, P)` host index, no pageable copies, no `.all()` sync); `gpu_decode=True` decompresses with nvcomp into one
+    device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU;
+    `device_param` uploads (e.g. the mask's `patch_idx`) go through pinned memory with a non-blocking copy, so a
+    batch makes no stream-synchronising pageable copy
+  - zero-copy reads: `LocalSource.map_ranges` memory-maps the store files (cached per process within half the open-file
+    cap, kept alive by the batch that uses them) and the native gather reads raw and zstd chunks straight from the
+    mapping; volume batches that still need a buffer use a per-thread scratch buffer instead of a fresh allocation
+  - `device="cuda"` is fast by default: CPU workers (or the calling process for `workers=0`) only read each batch's chunk
+    bytes into a pinned, reused staging tensor; the CUDA prefetch stream runs nvcomp zstd (or raw chunks) plus the
+    Triton gather/flip/normalise/`PatchMask3D` kernels with no `pin_memory()` per batch and no stream sync, with no
+    `gpu_decode=True` needed (it now works with `workers>0`); stores without nvcomp (zstd) or with unsupported
+    pipelines fall back to the CPU workers, and `explain()`/`analyze()` name the active GPU stage
+  - `workers > 0` with only raw volume columns keeps the CPU workers' native gather (`gpu_gather_ok(..., workers)`);
+    shipping whole raw chunks over worker IPC and H2D was 0.36x (masked) / 0.74x (dense) on an L40S. `workers=0`
+    (raw or zstd) and zstd with any `workers` still use the GPU gather
+  - nvcomp 5.x and 6.x: zstd frames decode as `BitstreamKind.RAW` through either the list (5.x) or `BatchArray` (6.x)
+    API; a failed GPU decode falls back to CPU zstd with a `PerformanceWarning` naming the exception, never silently
+  - `volume_triton._kernel` is cached per `TRITON_INTERPRET` setting, so switching the variable never returns a stale
+    kernel
+  - `profiling/vol3d_bench.py`: dense and masked 3D benchmark against Torch mmap / full / patch-only / zstd baselines
+
 - 3D volumetric patch masking and one unified `PatchMask` (`docs/source/introduction/volume_storage.rst`,
   `stable_datasets/tests/storage/test_volume_patch_mask.py`, `stable_datasets/tests/transforms/test_patch_mask_unified.py`)
   - `PatchMask` is the single patch-masking primitive for 1D (`ts1d` series windows), 2D (`img2d`), video (tubelets)

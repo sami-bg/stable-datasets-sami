@@ -11,6 +11,7 @@ byte ranges; ranges of one file close together are merged into one read.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -486,11 +487,30 @@ class Planner:
         return idx, int(op.tubelet_size), p["_grid_hw"]
 
 
-def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
-    """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads."""
+_scratch = threading.local()
+
+
+def _scratch_buffer(n: int) -> np.ndarray:
+    """A thread-owned byte buffer of at least ``n`` bytes, reused across batches: a fresh multi-megabyte allocation is
+    mmap'd and page-faulted on every batch, which costs as much as the read it receives."""
+    buf = getattr(_scratch, "buf", None)
+    if buf is None or buf.size < n:
+        buf = _scratch.buf = np.empty(max(n, 1 << 20) + (n >> 2), np.uint8)
+    return buf[:n]
+
+
+def fetch(plan: Plan, source, *, reuse: bool = False, out: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads.
+
+    ``reuse=True`` reads into a buffer the calling thread keeps between calls: the caller must be done with the bytes
+    (and hold no view of them) before it fetches again. ``out`` is a buffer of at least ``plan.reads.size.sum()`` bytes
+    to read into instead (shared or pinned memory, so the bytes need no further copy)."""
     r = plan.reads
     at = np.concatenate(([0], np.cumsum(r.size)))
-    buf = np.empty(int(at[-1]), np.uint8)
+    if out is not None:
+        buf = out[: int(at[-1])]
+    else:
+        buf = _scratch_buffer(int(at[-1])) if reuse else np.empty(int(at[-1]), np.uint8)
     if len(r.size) == 0:
         return buf, np.empty(0, dtype=np.int64)
     if hasattr(source, "read_into"):
@@ -500,6 +520,34 @@ def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
         for a, s, n in zip(at[:-1], start, r.size):
             buf[a : a + n] = got[s : s + n]
     return buf, at[r.read] + r.delta
+
+
+@dataclass
+class MappedBytes:
+    """A batch's bytes left in place: ``piece_start`` holds each piece's address inside a memory map of its file, so a
+    native reader uses the bytes with no copy. ``keep`` pins the maps; :meth:`materialize` is the ordinary ``fetch``
+    for a consumer that needs a buffer."""
+
+    plan: Plan
+    source: Any
+    keep: list
+
+    def materialize(self) -> tuple[np.ndarray, np.ndarray]:
+        return fetch(self.plan, self.source, reuse=True)
+
+
+def fetch_mapped(plan: Plan, source) -> tuple[MappedBytes, np.ndarray] | None:
+    """:class:`MappedBytes` of ``plan``'s reads and the address of each piece, or ``None`` when ``source`` cannot map
+    them (a remote or wrapped source, ``direct`` reads): use :func:`fetch`."""
+    mapper = getattr(source, "map_ranges", None)
+    if mapper is None or len(plan.reads.size) == 0:
+        return None
+    r = plan.reads
+    got = mapper(r.fid, r.offset, r.size)
+    if got is None:
+        return None
+    addr, keep = got
+    return MappedBytes(plan, source, keep), addr[r.read] + r.delta
 
 
 def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
