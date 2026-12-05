@@ -23,12 +23,12 @@ from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value
-from stable_datasets.sources import CachedSource
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.storage import ResizedImageStorage
 from stable_datasets.storage.packed import pack_loader, stage_pack
+from stable_datasets.storage.sources import CachedSource
 
 
 FEATURES = Features({"image": Image(), "label": ClassLabel(names=["a", "b", "c"]), "id": Value("int64")})
@@ -121,8 +121,8 @@ def main() -> None:
             [str(w.message)[:110] + "..." for w in rec if issubclass(w.category, PerformanceWarning)],
         )
         auto = node_loader(ds, store, root / "auto2", node=0, nodes=4, shuffle="auto", limit=limit)
-        print("shuffle='auto' ->", auto._epoch_sampler.order, "(the data does not fit the cache)")
-        assert loader._epoch_sampler.order == "uniform" and auto._epoch_sampler.order == "windowed"
+        print("shuffle='auto' ->", auto.sampler.order, "(the data does not fit the cache)")
+        assert loader.sampler.order == "uniform" and auto.sampler.order == "windowed"
 
         # 4) elastic resume: stop a 2-rank windowed run mid-epoch, continue it on 4 ranks, see every sample exactly once
         seen, state = [], None

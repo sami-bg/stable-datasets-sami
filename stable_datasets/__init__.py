@@ -1,15 +1,23 @@
+"""stable-datasets: datasets stored once as Lance tables and loaded in batches, from local disk or object storage.
+
+``stable_datasets.load_dataset`` (or a builder such as ``images.CIFAR10``) returns a ``StableDataset``; the
+subpackages are ``core`` (datasets, schema, builders), ``storage`` (layouts, backends, sources), ``codecs``
+(image, video and audio encode/decode), ``transforms`` (ops and fused kernels) and ``loading`` (samplers, the planner
+and ``PlanLoader``). ``auto_tune``, ``stream_shards``, ``write_lance`` and ``DatasetMixer`` are exported lazily, on
+first use, so ``import stable_datasets`` stays light.
+"""
+
 __version__ = "0.0.0a1"
 
-from . import features, images, timeseries, video
-from .auto import infer_storage
+import importlib
+import importlib.util
+
+from . import images, timeseries, video
 from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
-from .dataset import StableDataset, StableDatasetDict
-from .fallbacks import PerformanceWarning
-from .load import load_dataset
-from .materialize import MaterializeWarning
-from .schema import (
+from .core import (
     Array3D,
     Audio,
+    BaseDatasetBuilder,
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -18,8 +26,12 @@ from .schema import (
     Features,
     Image,
     Mask,
+    MaterializeWarning,
+    PerformanceWarning,
     Sequence,
     Series,
+    StableDataset,
+    StableDatasetDict,
     Text,
     Tokens,
     Value,
@@ -30,31 +42,32 @@ from .schema import (
     VideoDecodeFnBatched,
     VideoRef,
     VideoStorage,
+    features,
+    infer_storage,
+    load_dataset,
 )
 from .storage import ResizedImageStorage
-from .utils import BaseDatasetBuilder
+
+
+_LAZY = {
+    "auto_tune": ".loading.tuning",
+    "stream_shards": ".loading.shards",
+    "write_lance": ".storage.lance_writer",
+    "DatasetMixer": ".loading.mixing",
+}
+_NEEDS_TORCH = ("DatasetMixer", "stream_shards")
 
 
 def __getattr__(name):
     # Lazy exports: each pulls in the planner or loader machinery, so import it on first use and keep
     # ``import stable_datasets`` light.
-    if name == "auto_tune":
-        from .tuning import auto_tune
+    if name not in _LAZY:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module(_LAZY[name], __name__), name)
 
-        return auto_tune
-    if name == "stream_shards":
-        from .loading.shards import stream_shards
 
-        return stream_shards
-    if name == "write_lance":
-        from .storage.lance_writer import write_lance
-
-        return write_lance
-    if name == "DatasetMixer":
-        from .loading.mixing import DatasetMixer
-
-        return DatasetMixer
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def __dir__():
+    return sorted({*globals(), *_LAZY})
 
 
 __all__ = [
@@ -102,3 +115,11 @@ __all__ = [
     "stream_shards",
     "write_lance",
 ]
+
+
+try:
+    _has_torch = importlib.util.find_spec("torch") is not None
+except ImportError:
+    _has_torch = False
+if not _has_torch:  # ``from stable_datasets import *`` must not trip over the names that cannot load without torch
+    __all__ = [name for name in __all__ if name not in _NEEDS_TORCH]

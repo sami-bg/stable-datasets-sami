@@ -73,7 +73,7 @@ ship only the crop or the kept cubelets, while whole raw chunks through worker I
 0.36x (masked) to 0.74x (dense) of that. The CPU workers only read the batch's chunk bytes, straight into shared
 memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
 decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
-Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
+Triton launch per array (``transforms/kernels/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
 ``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. No ``gpu_decode``
 flag is needed. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
 chunks, zstd chunks without ``nvcomp``, a pipeline it does not fuse) keeps the old route: the workers decode on the CPU and
@@ -109,16 +109,16 @@ differ only in the number of patch axes, which is the length of ``patch_size`` (
 is the cube ``(16, 16, 16)``, ``PatchMask3D((8, 16, 16))`` a cuboid). ``keep_ratio`` or ``num_keep`` count patches;
 ``block_size`` (an int or one size per axis, in patches) keeps whole aligned blocks of patches instead of single ones.
 
-Two sites cooperate, and both equal ``reference=True`` exactly:
+Two stages cooperate, and both equal ``reference=True`` exactly:
 
-* **Site 1 (the plan).** The kept cubelets' boxes flow backward through the scalers, flips and the crop into volume
+* **Decode stage (the plan).** The kept cubelets' boxes flow backward through the scalers, flips and the crop into volume
   coordinates, and the codec reads and decompresses only the chunks that intersect at least one of them.
   ``explain(analyze=True)`` shows it as ``decoded_units`` / ``unit_ratio`` and ``byte_ratio``. A cubelet no larger than a
   chunk and aligned to the chunk grid reads exactly one chunk per kept cubelet, and a block mask reads whole blocks of
   chunks; patches much smaller than a chunk skip a chunk only when none of the patches in it is kept, so match
   ``chunk`` to ``patch_size`` (or a block of patches) when masking aggressively. A mask that opens the chain (no crop)
   skips chunks too.
-* **Site 2 (the view).** ``vol3d.sparse_patches`` (torch on CPU or CUDA, ``reference=True`` equal within 1e-5) gathers
+* **View stage.** ``vol3d.sparse_patches`` (torch on CPU or CUDA, ``reference=True`` equal within 1e-5) gathers
   the kept cubelets' voxels directly from the decoded chunks through the flips and crop offset, runs ``Normalize`` and the
   fitted scalers on them, and writes the tokens; dropped patches are never materialized. The ops are any flips, one 3D
   crop, more flips, scalers, then the mask.

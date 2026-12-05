@@ -32,6 +32,12 @@ FORMAT_KEY, FORMAT = b"stable_datasets.frame_store", 1
 MAX_ROWS_PER_FILE = (1 << 31) - 1
 
 
+def committed(path):
+    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
+    v = os.path.join(path, "_versions")
+    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
+
+
 def format_metadata(column):
     """The schema metadata entry the converter writes."""
     return {FORMAT_KEY: json.dumps({"format": FORMAT, "column": column, "seg_len": "uint16le"}).encode()}
@@ -118,8 +124,7 @@ class FrameStore:
     index=True reads every row's descriptor (and seg_len) once into numpy, so a batch touches lance not at all (for
     stores whose index fits in every worker's memory); index="shared" memory-maps the node's one copy of the same
     (index.py: built once into /dev/shm by the first process); index=False takes them from lance per batch. For
-    cold-storage runs, SDS_MADV_RANDOM=1 turns off the maps' fault readahead, and drop_pages() unmaps what a
-    batch touched.
+    cold-storage runs, SDS_MADV_RANDOM=1 turns off the maps' fault readahead.
 
     read="pread" (or SDS_READ=pread) reads each batch's frames with pread instead, from a pool of threads
     (SDS_READ_THREADS), into one buffer that stands in for the maps: one exact-size read per frame, where a page
@@ -164,7 +169,7 @@ class FrameStore:
         files, self.data_fid, self.side_fid = blob_files(path, frags)
         _allow_open_files(len(files) + 256)  # one descriptor per file (maps hold one too)
         if self.read in ("pread", "ranges", "spans"):  # bufs are the batch's buffer instead (_fetch)
-            from ..sources import LocalSource
+            from .sources import LocalSource
 
             threads = int(os.environ.get("SDS_READ_THREADS", "16"))
             direct = os.environ.get("SDS_ODIRECT") == "1"
@@ -184,11 +189,6 @@ class FrameStore:
             m._mmap.madvise(mmap.MADV_RANDOM)
         self.maps.append(m._mmap)
         return _readonly(m)
-
-    def drop_pages(self):
-        """Unmap every page this process has touched, so posix_fadvise(DONTNEED) can evict them (strictly cold runs)."""
-        for m in self.maps:
-            m.madvise(mmap.MADV_DONTNEED)
 
     def _cols(self):
         return [self.column, "h", "w"] + (["seg_len"] if self.has_seg else [])

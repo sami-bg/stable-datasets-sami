@@ -33,7 +33,7 @@ Store                      Size               Loader, clips/s   What it allows
 =========================  =================  ================  ==================================================
 
 On the CPU alone, JPEG decodes faster (MP4: about 600 clips/s on the same node). MP4 is decoded on the GPU's CUDA
-cores by Triton kernels (``fast.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
+cores by Triton kernels (``codecs.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
 joining in.
 
 How an MP4 store is written
@@ -91,7 +91,7 @@ Clip loaders
   the main process copies the bytes to the device once, removes the emulation prevention bytes there, parses all
   slices with one 8-lane kernel per slice, reconstructs the GOPs step by step and writes the RGB canvas with one
   fused kernel; scratch buffers are pooled across batches; within +-1 of the reference), ``video.jpeg_cpu_canvas`` and
-  ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The Site-2 view is the existing ``video.dense_clips`` /
+  ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The view stage is the existing ``video.dense_clips`` /
   ``video.sparse_patches`` fused path (on the CPU, a numba ``roi_align`` over the uint8 canvas, equal to torchvision's
   up to float rounding and about twice as fast). ``reference=True`` bypasses every FAST path; missing dependencies or a CPU-only
   host fall back to the reference decode.

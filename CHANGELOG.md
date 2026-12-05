@@ -1,14 +1,24 @@
 # Unreleased
 
-- `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
-  (`stable_datasets/auto.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
+- **Breaking:** `stable_datasets/` is reorganized into layers, with no aliases left at the old paths. `core/` holds the
+  dataset class, schema, builders, caches, materialization and loading entry points (`core/features/` replaces
+  `features/`); `storage/` also holds `backends/` and `sources/` (with `csrc/pread_many.c`); `codecs/` gains the GPU JPEG
+  and H.264 decoders and `video_decode` (from `fast/`); `transforms/kernels/` holds the rest of `fast/` (registry, fused
+  view kernels, JAX backend); `loading/` gains `samplers`, `iterable` and `tuning/`. `from stable_datasets import ...`
+  is unchanged, and the test folders follow the new layout (`tests/codecs`, `tests/kernels`, `tests/core/features`,
+  `tests/storage/{backends,sources}`, `tests/loading/tuning`).
+- **Breaking:** the `stable_datasets.framestore` package, its `framestore` extra and `SharedClipLoader` are removed.
+  Video and frame caches are read through the storage layouts (`VideoStorage`, `ds.loader()`).
 
-- Unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D` (`stable_datasets/fast/timeseries.py`,
+- `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
+  (`stable_datasets/core/auto.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
+
+- Unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D` (`stable_datasets/transforms/kernels/timeseries.py`,
   `stable_datasets/transforms/explain.py`, `stable_datasets/tests/loading/test_series_site1.py`): the `ts1d` kernel
-  (`_fold_stage` / `_fold_run`), `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+  (`_fold_stage` / `_fold_run`), `explain()` (`view_1d_fused`) and the decode-stage sparse byte-range `SeriesPack` read
 - EEG / `ts1d` on `device="cuda"`: no stream-synchronising copies and a smaller supply bottleneck
-  (`stable_datasets/fast/timeseries.py`, `stable_datasets/loading/stages.py`, `stable_datasets/loading/series.py`,
-  `stable_datasets/storage/series_pack.py`, `stable_datasets/tests/fast/test_ts1d_device.py`,
+  (`stable_datasets/transforms/kernels/timeseries.py`, `stable_datasets/loading/stages.py`, `stable_datasets/loading/series.py`,
+  `stable_datasets/storage/series_pack.py`, `stable_datasets/tests/kernels/test_ts1d_device.py`,
   `stable_datasets/tests/loading/test_pin_ahead.py`)
   - every per-batch parameter of a fused chain (starts, noise seeds and std, scale factors, `patch_idx`, norm weight and
     bias) rides the one packed pinned `stage_trailing` upload instead of a pageable `torch.as_tensor` each, and the
@@ -22,9 +32,9 @@
     (`PIN_AHEAD_MIN_BYTES`, A6000 A/B: 1.26x at 32 MB), smaller ones keep `DataLoader(pin_memory=True)`, which won or
     tied every 3-9 MB cell; a bare `device="cuda"` is resolved to `torch.cuda.current_device()` for the pin threads
 
-- Video CPU Site-2 on the fused numba views, and the overnight cross-PR seams
-  (`stable_datasets/fast/views/cpu.py`, `stable_datasets/fast/views/runners.py`, `stable_datasets/codecs/video.py`,
-  `stable_datasets/tests/fast/test_cpu_video_views.py`)
+- Video on the CPU runs the fused numba view kernels
+  (`stable_datasets/transforms/kernels/views/cpu.py`, `stable_datasets/transforms/kernels/views/runners.py`, `stable_datasets/codecs/video.py`,
+  `stable_datasets/tests/kernels/test_cpu_video_views.py`)
   - dense clips and sparse tubelet `PatchMask` run on the CPU through `view_dense_clips` / `view_sparse_clips` /
     `view_tubelets`: bilinear `roi_align` (the GPU / reference coordinate math, within 1/255), flip, color jitter,
     grayscale, solarize, normalize and the direct tubelet gather from the uint8 canvas are one pass into the final
@@ -33,7 +43,7 @@
   - the resample uses 4-row fused vertical passes and unsigned-index horizontal taps (about 16x and 2x faster than the
     first fused version); `yuv420_to_rgb_into` caches chroma-row blends (bit-identical output)
   - unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D`: the `ts1d` kernel (`_fold_stage` / `_fold_run`),
-    `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+    `explain()` (`view_1d_fused`) and the decode-stage sparse byte-range `SeriesPack` read
   - CUDA loaders pin their batches through `pin_ahead` (3 threads): the volume chunk-bytes batch (shared or pinned
     `empty_bytes` staging), the Restart-JPEG `JpegClipBatch` and the `H264Batch` are pinned whole, plain or packed, and
     already-pinned staging is not copied again (`stable_datasets/tests/loading/test_pin_ahead_seams.py`)
@@ -42,14 +52,14 @@
   - `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
 
 - Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
-  round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
+  round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/transforms/kernels/volume_triton.py`,
   `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,
   `stable_datasets/tests/storage/test_volume_gpu.py`)
   - CPU: touched chunks are decompressed once into a per-thread arena (libzstd through ctypes, GIL released) and the crop,
     flips, cast, scalar `Normalize` (bit-exact lookup table for 1- and 2-byte dtypes) and the `PatchMask3D` cubelet gather
     are written straight into the output tensors, which workers allocate in shared memory; the old per-axis gather path
     stays as the fallback (no C compiler, unsupported dtype or pipeline)
-  - GPU: `vol3d` Site-2 kernels build crop and cubelet indices on the device from one packed pinned upload (no
+  - GPU: `vol3d` view-stage kernels build crop and cubelet indices on the device from one packed pinned upload (no
     `(B, S, P)` host index, no pageable copies, no `.all()` sync); `gpu_decode=True` decompresses with nvcomp into one
     device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU;
     `device_param` uploads (e.g. the mask's `patch_idx`) go through pinned memory with a non-blocking copy, so a
@@ -80,14 +90,14 @@
     `block_size`, `flatten`, `time_axis`, ...), signature and draws
   - `block_size` (int or per axis, in patches) keeps whole aligned blocks in every dimension: 3D block masks for I-JEPA
     next to 3D random masks for MAE
-  - Site 1: a `VolumeStorage` pipeline ending in a 3D `PatchMask` reads and decompresses only the chunks that
+  - Decode stage: a `VolumeStorage` pipeline ending in a 3D `PatchMask` reads and decompresses only the chunks that
     intersect a kept cubelet (`explain(analyze=True)` reports the byte and unit ratios); an aligned volume and its mask
     read the union of both footprints; the crops are origin-aware, so the reference chain also runs on a sparse decode
-  - Site 2: `vol3d.sparse_patches` (torch CPU and CUDA entries) fuses flips, the crop offset, `Normalize` / fitted
+  - View stage: `vol3d.sparse_patches` (torch CPU and CUDA entries) fuses flips, the crop offset, `Normalize` / fitted
     scalers and the cubelet gather without materializing dropped patches; equal to `reference=True` within 1e-5 and
     deterministic under the counter RNG, `EpochSampler` and preemption resume
 - H.264 clip loading: the GPU decoder's host cost removed, the CPU path made cheaper
-  (`stable_datasets/fast/gpu_h264.py`, `fast/video_decode.py`, `fast/views/cpu_roi.py`,
+  (`stable_datasets/codecs/gpu_h264.py`, `codecs/video_decode.py`, `transforms/kernels/views/cpu_roi.py`,
   `profiling/video_h264_microbench.py`)
   - `VideoStorage(codec="h264")` is the co-designed stream by construction (baseline CAVLC, one slice per macroblock row,
     no deblocking, closed keyint-4 GOPs, one coded size): `mp4.encode` loses its `gpu` flag, and the store keeps the
@@ -100,7 +110,7 @@
     header parse (`prepare_samples`) and `yuv420_to_rgb_torch` are gone; a batch the decoder cannot take (several
     coded sizes, a store without slice records, a stream outside the subset) decodes on the CPU with one warning
   - CPU: `yuv420_to_rgb_into` (numba, same pixels as `yuv420_to_rgb`, one pass over the clip's box, ~4x faster) and
-    `fast.views.cpu_roi` (numba `roi_align` over the uint8 canvas for the dense view: no float copy of the canvas, equal
+    `transforms.kernels.views.cpu_roi` (numba `roi_align` over the uint8 canvas for the dense view: no float copy of the canvas, equal
     to torchvision's up to float rounding, ~2x faster); on 4 vCPUs, in-process, 16 clips x 16 frames: 11.7 -> 17-19
     clips/s (decode stage 556 -> 362 ms per batch)
   - worker hand-off (RTX 3090 / L40S profiling): the Restart-JPEG clip entry now has a worker half too
@@ -115,16 +125,16 @@
     buffer pool under Triton's interpreter, `@pytest.mark.gpu` end-to-end decode and loader parity
 
 - `ts1d` loader speed-up (EEG on the L40S 2x2 benchmark ran 0.26x of PyTorch on CPU)
-  - Site-1: a dataset loader whose chain starts with `RandomCrop1D` on a `Series` column reads only the window by byte
+  - Decode stage: a dataset loader whose chain starts with `RandomCrop1D` on a `Series` column reads only the window by byte
     range from a flat `_series.*.bin` pack built once next to the Lance store (`storage/series_pack.py`,
     `loading/series.py`); `PatchMask1D` after pointwise ops narrows the reads to the kept patches. The other columns
     still come from Lance (`Storage.read_rows(..., columns=)`). `byte_ratio` is the window's share (0.25 for 1024 of
     4000 steps), `io_ms` a few ms per 128-row batch instead of about 350
-  - Site-2: `ts1d.window_norm_aug` folds `NanFill`, `InstanceNorm1D`, `GaussianNoise`, `RandomScale` and a final
+  - View stage: `ts1d.window_norm_aug` folds `NanFill`, `InstanceNorm1D`, `GaussianNoise`, `RandomScale` and a final
     `PatchMask1D` into one in-cache pass (CPU) or one pass per batch (CUDA); `PatchMask1D` is `view_1d_fused`, not
     `trailing_eager`, in `explain()`; the stateless noise stream is unchanged bit for bit but about 3x faster
 - Lazy datasets and loader-driven materialization (`docs/source/introduction/auto_materialize.rst`,
-  `stable_datasets/auto.py`, `lazy.py`, `recipe.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
+  `stable_datasets/core/auto.py`, `lazy.py`, `recipe.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
   - **Breaking:** creating a builder dataset (`CIFAR10(split="train")`) no longer downloads or builds anything: it
     returns a `LazyStableDataset` that holds its recipe, binds to the store when one is on disk, and builds the
     canonical store once on first access (`ds[0]`, `len(ds)`, `iter(loader)`) or `ds.download()`. Code that assumed
@@ -152,7 +162,7 @@
   `stable_datasets/tests/storage/test_reencode.py`)
   - in place (the default): each fragment is rewritten (`codec.prepare`, e.g. raw JPEG to restart-coded, resized or
     re-quality JPEG) and swapped in by one Lance `Rewrite` transaction, then `cleanup_old_versions` frees the old file.
-    Lance owns atomicity and crash safety (no journal, no TLA+ spec); peak disk is the store plus about one fragment. A
+    Lance owns atomicity and crash safety (no journal); peak disk is the store plus about one fragment. A
     killed run leaves a readable store (rows in a rotated order until the last fragment) and calling again with the same
     options finishes only the remaining fragments. Same Arrow schema only; `materialize.json` records the options and
     chain (`"in_place": true`); `on_error="skip"|"quarantine"` and `max_corrupt_ratio` behave as in `materialize`;
@@ -162,7 +172,7 @@
     source fragment once converted, for a disk too small for both stores
   - `StableDatasetDict.reencode`, `convert(..., finish=False)`, `RowStorage.layout_meta`, `storage.rows.encoded_batches`
     and `cache_metadata`; the schema-fingerprint error of a cache that was re-encoded in place says so
-- `ObjectSource`: async remote range reads on `obstore` (`stable_datasets.sources`, `docs/source/introduction/remote.rst`,
+- `ObjectSource`: async remote range reads on `obstore` (`stable_datasets.storage.sources`, `docs/source/introduction/remote.rst`,
   `examples/remote.py`)
   - a `ByteSource` over `s3://`, `gs://`, `az://`, `http(s)://` or any obstore store, driven by the planner's
     `RecordIndex` offsets, so partial and selective-MCU reads fetch only the bytes they need; batches are bitwise
@@ -184,7 +194,7 @@
     otherwise; the pack, volume, video and text readers use it
   - optional: `pip install 'stable-datasets[remote]'` (obstore). Without it, `http(s)://` reads fall back to a
     `requests` thread pool with a `PerformanceWarning`; `s3://`, `gs://` and `az://` raise an `ImportError` naming the extra
-- `CachedSource` and the locality-aware `EpochSampler` (`stable_datasets.sources.CachedSource`,
+- `CachedSource` and the locality-aware `EpochSampler` (`stable_datasets.storage.sources.CachedSource`,
   `stable_datasets.loading.windowed_epoch_order`, `docs/source/introduction/cache.rst`, `examples/cached.py`)
   - `CachedSource(upstream, cache_dir, cache_limit=..., block_size=..., mode=...)`: a node-local, immutable block cache
     (NVMe or `/dev/shm`) over any `ByteSource`, usually an `ObjectSource`; bitwise-identical bytes, one upstream fetch per
@@ -212,7 +222,7 @@
     `drop_last`); `state_dict()` records `"order"` and `load_state_dict` refuses a state saved under another order.
     `windowed_epoch_order(...)` is a pure helper other shard readers can call
 - `auto_tune(pipeline, storage="auto" | "nvme" | "nfs" | "s3")` and the planner cost-model simulator
-  (`stable_datasets.tuning`, `docs/source/introduction/auto_tune.rst`, `examples/auto_tune.py`)
+  (`stable_datasets.loading.tuning`, `docs/source/introduction/auto_tune.rst`, `examples/auto_tune.py`)
   - `detect_storage(path_or_url)`: object-store URLs (`s3://`, `gs://`, `az://`, `http(s)://`) are `"s3"`; paths on
     NFS, Lustre, GPFS, Ceph, BeeGFS, CIFS or sshfs mounts (Linux `/proc/mounts`) are `"nfs"`; the rest is `"nvme"`.
     `storage=` takes one word, a `StorageProfile` (bandwidth, read latency, decode cost, coalescing gap) or
@@ -289,7 +299,7 @@
     every column
 - `PerformanceWarning`: every fallback to a slower path warns once per reason per process, with the fix
   (`docs/source/introduction/fallbacks.rst`)
-  - `stable_datasets.PerformanceWarning` (a `UserWarning`) and `stable_datasets.fallbacks.warn_once(key, message,
+  - `stable_datasets.PerformanceWarning` (a `UserWarning`) and `stable_datasets.core.fallbacks.warn_once(key, message,
     fix=...)`, `active_fallbacks()`, `reset_fallbacks()`; fallbacks are recorded even when the warning is filtered.
     `CompileFallbackWarning` is now a `PerformanceWarning` too. **The C-helper, `nvcomp` and `jpegtran` fallbacks
     warn with `PerformanceWarning` instead of `RuntimeWarning`.**
@@ -324,7 +334,7 @@
     callables (fetched per item); with a keep-going policy, image bytes are checked without decoding
   - `ds.quarantine_report()` (`QuarantineReport`: totals, retryable / permanent, top error classes, sidecar path) and
     `ds.retry_quarantined(fetch=None)` (retries the retryable entries, appends the recovered rows to the row store,
-    rewrites the sidecar). `stable_datasets.quarantine.ErrorPolicy` is reusable by streaming ingest
+    rewrites the sidecar). `stable_datasets.core.quarantine.ErrorPolicy` is reusable by streaming ingest
   - tests: `stable_datasets/tests/test_quarantine_fast_pass.py`
 
 - End-to-end scenario tests (`stable_datasets/tests/scenarios/`): real `PlanLoader`, real Lance / `ResizedImageStorage`
@@ -357,9 +367,9 @@
     slower. `profiling/planner_microbench.py` reports `draw_batch` / `draw_counter` / `draw_per_gen`
 
 - Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
-  - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",
+  - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_contrast_pivot", "sparse_decode",
     "fused_views"}` on `ds.loader(...)` / `PlanLoader` (`stable_datasets.loading.optimize`). `exact` (default) is
-    lossless; `approx` adds reduced-size DCT decode (`dct_scale="auto"`) and the C2 view contrast pivot in front of a
+    lossless; `approx` adds reduced-size DCT decode (`dct_scale="auto"`) and the view-level contrast pivot in front of a
     sparse `PatchMask`; `off` is the reference path and `reference=True` is its alias. Explicit `dct_scale=` /
     `contrast_pivot="view"` settings are kept (also under `off`, which only turns `dct_scale="auto"` into `1/1`)
     unless the matching `disable` removes them
@@ -368,10 +378,10 @@
   - workers exit through `os._exit(0)` after flushing (`worker_init`), so `close()` after an early break no longer
     aborts workers with `terminate called without an active exception`
   - throughput: `Planner.plan()` is 1.6x to 2.7x faster (difference-array `grid_cover_regions`, vectorized
-    coalescing); a CUDA `bytes` stage builds the Site-1 decode's CPU half (`FastEntry.prepare`) in the worker and
+    coalescing); a CUDA `bytes` stage builds the CPU half of the decode stage (`FastEntry.prepare`) in the worker and
     ships `Plan.slim()` plus offset tensors, taking the plan unpickle and canvas prepare off the main process
     (`profiling/planner_microbench.py`); `RandomResizedCrop.sampling_ratios` is vectorized
-  - Site-2 main-process host work: the launch arrays of every fused view (crop boxes, canvas offsets, jitter, flips,
+  - View-stage main-process host work: the launch arrays of every fused view (crop boxes, canvas offsets, jitter, flips,
     patch indices) are packed into one buffer (`prepare_view_launches`, `PackedViews`) by the CPU worker, so the
     main process makes one host-to-device copy per batch instead of about 9 per view and no per-view numpy extraction
     (`StagedBatch.views`); `Normalize` and `GaussianBlur` keep their device constants instead of copying them on every
@@ -381,13 +391,13 @@
     ones. PyTorch fetches every tensor's shared-memory descriptor with its own socket round trip to a thread of the
     sending worker, about half a millisecond each in the single pin-memory thread, so a 21-tensor batch stalled the main
     process ~13 ms per batch regardless of workers or `prefetch`; now it is 2 tensors (`profiling/handoff_microbench.py`)
-  - trailing ops after a Site-2 view (`ColorJitter`, `Grayscale`, `Solarize`, `GaussianBlur`, `Flip`, `Normalize`, ...)
+  - trailing ops after a fused view (`ColorJitter`, `Grayscale`, `Solarize`, `GaussianBlur`, `Flip`, `Normalize`, ...)
     no longer upload their drawn arrays one `torch.as_tensor` at a time: the worker packs them into the same
     `PackedViews` buffer (`Op.device_arrays`, derived arrays such as the blur's active-sample index included), the main
     process copies it once and ops read device slices through `device_param`. A CUDA chain without a worker pack
     stages them in one copy (`stage_trailing`); whole-batch audio / series / text ops do the same per op (`apply_staged`)
   - `PlanLoader(batches=N)` with `N` past the end of an epoch stops at the epoch end instead of yielding empty batches
-  - `Audio` columns run the fused Site-2 views (CPU and CUDA stream) like `Series` waveforms, with
+  - `Audio` columns run the fused view stage (CPU and CUDA stream) like `Series` waveforms, with
     `<col>_sample_rate` kept when the chain stays a waveform; `FreqMask` binds to `Series` waveform columns
     without `source="wave"`
   - `_native` falls back to `<tempdir>/stable-datasets-<uid>` when `~/.cache/stable-datasets` is read-only, over
@@ -463,36 +473,28 @@
     the fused native stage for 1D series, waveforms, video and text, instead of moving the pipeline to CPU workers
   - hybrid codec mode: when a codec has no GPU decoder, or a CPU-only op precedes a GPU-capable `RandomResizedCrop`
     view, the CPU workers decode and run the CPU prefix and pack a pinned canvas; the CUDA stream copies it and runs
-    the fused Site-2 view. The full GPU-decode path is unchanged; `explain()` reports the split
+    the fused view stage. The full GPU-decode path is unchanged; `explain()` reports the split
 
 - caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are
   removed (passing `storage_format=` raises a `TypeError`); `pylance` is a core dependency; in-memory datasets use
   `TableBackend`; `map` and `flatten_indices` write Lance caches. Existing Lance caches keep their paths; Arrow caches
   are rebuilt as Lance on first load
-- frame stores (`stable_datasets.framestore`, extra `framestore`): lance datasets of JPEG frames converted, losslessly
-  and in place, so any subset of a frame's MCUs can be read and decoded on its own
-  - `python -m stable_datasets.framestore.convert` / `convert_store`: census, re-coding with a restart marker after
-    every MCU (verified frame by frame), resumable in-place commits, a resource budget (`--cpu`, `--memory`,
-    `--gpu-memory`; 80% of a node by default)
-  - `FrameStore`: zero-copy reads (`mmap`, `pread`, `spans`, `ranges`) and a per-node shared index
-  - `SharedClipLoader`: decoded clips on the GPU from nvJPEG server processes and CPU decoders at once
-  - the store format is versioned in the schema metadata
-- platform wheels (Linux x86_64/aarch64, macOS arm64/x86_64) with framestore's C helpers prebuilt and libjpeg-turbo
-  linked in; other platforms build them from the sdist, compile them on first use, or fall back to numba
+- platform wheels (Linux x86_64/aarch64, macOS arm64/x86_64) with the C helpers (JPEG re-coder, parallel pread, volume gather)
+  prebuilt and libjpeg-turbo linked in; other platforms build them from the sdist, compile them on first use, or fall back to numba
 - video storage (`storage=` on every builder, `VideoStorage`, `Video(storage="mp4" | "jpeg")`): the video
-  column built as a framestore store whose samples are clip windows (`set_video_decode`), with `ds.loader()` for the
+  column built as a frame store whose samples are clip windows (`set_video_decode`), with `ds.loader()` for the
   GPU fast path. MP4 (default): one H.264 file per video re-encoded for clip reads (a keyframe every 4 frames, one
-  coded size, the GPU-decodable subset) and decoded on the GPU by `framestore.gpu_h264`; JPEG: restart-coded frames
-- `framestore.gpu_h264`: H.264 (the stores' subset) decoded by Triton kernels, bit-exact with ffmpeg;
-  `framestore.h264`, the reference decoder; MP4 stores in `SharedClipLoader` (`decoders="triton:2,cpu"`)
+  coded size, the GPU-decodable subset) and decoded on the GPU by `codecs.gpu_h264`; JPEG: restart-coded frames
+- `codecs.gpu_h264`: H.264 (the stores' subset) decoded by Triton kernels, bit-exact with ffmpeg;
+  `codecs.h264`, the reference decoder
 - storage layouts (`stable_datasets.storage`): a `Storage` class per cache layout (`RowStorage`,
   `VideoFramesStorage`, `VideoStorage`) writes a split, opens it by the layout its metadata records, and gives the
   dataset's `loader()`. `storage=` on every builder (a `Storage` or an alias: `"mp4"`, `"jpeg"`, `"frames"`) and
   the `STORAGE` class attribute pick it; `register_layout` adds a layout. The cache writers moved from
-  `stable_datasets.cache` to their layout modules (`storage.rows.write_lance_cache`, ...). Cache keys are unchanged
-- byte sources (`stable_datasets.sources`): `ByteSource` reads byte ranges `(file id, offset, size)` of a list of
+  `stable_datasets.core.cache` to their layout modules (`storage.rows.write_lance_cache`, ...). Cache keys are unchanged
+- byte sources (`stable_datasets.storage.sources`): `ByteSource` reads byte ranges `(file id, offset, size)` of a list of
   files into one buffer; `LocalSource` does it with batched preads from C threads, opens its files per process (fork
-  and pickle safe), and merges ranges of one file within `gap` bytes into one read (`coalesce`). `FrameStore`'s
+  and pickle safe), and merges ranges of one file within `gap` bytes into one read (`coalesce`). frame-store
   pread, ranges and spans reads go through it; a failed or short pread raises `OSError`
 - codecs (`stable_datasets.codecs`): a `Codec` names the units of a record that decode alone and which units a
   region needs (`cover`, CSR `Units`). `RestartJpeg`: MCUs of restart-coded JPEGs, their byte ranges
@@ -500,13 +502,12 @@
   grid of zstd, zlib or uncompressed chunks (`encode`, `decode_region`; extra `chunks` for zstd)
 - record indexes (`storage.record_index.RecordIndex`): per-node indexes of a store's records (columns per record plus
   one ragged column), built once by the first process and memory-mapped by the rest, in /dev/shm when they fit
-  (`$SDS_INDEX_DIR` overrides; `$FRAMESTORE_INDEX_DIR` still works). `FrameIndex` is one; indexes of the old format
-  are rebuilt. `storage.lance_files` is the one module that knows where Lance keeps a blob column's bytes, with a
+  (`$SDS_INDEX_DIR` overrides). `FrameIndex` is one. `storage.lance_files` is the one module that knows where Lance keeps a blob column's bytes, with a
   test that fails if a Lance release moves them
 - transforms (`stable_datasets.transforms`): ops draw their random parameters for a batch before any data is read
   (`Chain.draw`), so `Chain.region` gives the input box each sample needs and `Chain.apply` gives the same output
   from that box alone. Ops: `RandomResizedCrop` (LeVJEPA's ViewBuilder draw and roi_align, the parameters
-  `framestore.views` fuses), `RandomCrop` (N-D), `Resize`, `Flip`, `ColorJitter`, `Normalize`
+  the fused views use), `RandomCrop` (N-D), `Resize`, `Flip`, `ColorJitter`, `Normalize`
 - plans (`stable_datasets.loading`): `Planner` turns a batch into arrays before any byte is read: sampling-index
   rows (`SamplingIndex`: record, box, label, weight; samplers `Uniform`, `Weighted`, `ClassBalanced`;
   `clip_windows`), the chain's drawn parameters and regions, the codec's units and byte ranges, and coalesced reads
@@ -517,18 +518,18 @@
   of workers and a run resumes from any batch (`start=`)
 - `PlanLoader` / `ds.loader(..., device=)`: CPU-only `DataLoader` workers (spawn, `persistent_workers` by default,
   `pin_memory` for CUDA, `prefetch=` as `prefetch_factor`) feed one dedicated `torch.cuda.Stream` in the main process
-  that runs the non-blocking H2D copy, Site-1 GPU decode and Site-2 fused views one batch ahead of the consumer
+  that runs the non-blocking H2D copy, GPU decode and fused views one batch ahead of the consumer
   (`wait_stream` + `record_stream`, so the caching allocator never reuses memory early). Workers never create a CUDA
   context (Slurm / DDP safe, no MPS). Anything that cannot run on a GPU (plain Python / PIL / numpy callables,
   `Tokenize`, a codec without a CUDA decode) runs in the workers; a worker that touches CUDA raises an error pointing
   at `workers=0`. `explain()` shows the CPU-worker / CUDA-stream split; `loader.close()` stops persistent workers
-- docs: Frame stores guide; Video storage guide
+- docs: Video storage guide
 - Arrow stays inside the backends: `StorageBackend.take`, `slice` and `iter_batches` return `Columns` (a dict of
   column name to the rows' Python values, with `num_rows`) instead of Arrow tables and record batches;
   `column_names`, `column` and `materialize` replace `schema` and `table` on the protocol. `StableDataset.column(name)`
   gives one column's stored values (numpy for numbers) and `StableDataset.from_dict` builds an in-memory dataset;
   `StableDataset.table` and `StableDataset(table=...)` are deprecated. Ruff's TID251 rejects `pyarrow` imports
-  outside the storage layer (backends, storage, the feature types, `schema`, `_uri`, framestore's Lance writers)
+  outside the storage layer (backends, storage, the feature types, `schema`, `_uri`, the Lance writers)
 
 # V0.0.0
 

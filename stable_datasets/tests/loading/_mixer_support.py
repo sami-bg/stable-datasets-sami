@@ -11,9 +11,9 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
+from stable_datasets.core.schema import Features, Image, Value
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.schema import Features, Image, Value
-from stable_datasets.sources import CachedSource, LocalSource
+from stable_datasets.storage.sources import CachedSource, LocalSource
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
 
@@ -47,7 +47,7 @@ def view_tf():
 
 
 class Stream:
-    """A duck-typed batch stream (the shape of an M4.5 shard stream): ``iter()`` starts a pass, ``set_epoch`` reorders it.
+    """A duck-typed batch stream (the shape of a ``stream_shards`` stream): ``iter()`` starts a pass, ``set_epoch`` reorders it.
 
     ``image[:, 0, 0, 0]`` holds each row's id; with ``stateful=True`` it also has ``state_dict`` / ``load_state_dict``
     (after a load, the next ``iter()`` continues the saved pass).

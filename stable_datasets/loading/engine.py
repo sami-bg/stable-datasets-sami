@@ -1,4 +1,4 @@
-"""Unified plan loader: batches of decoded, transformed multi-column samples with deterministic worker invariance.
+"""``PlanLoader``: batches of decoded, transformed multi-column samples, identical for any number of workers.
 
 Supports two execution surfaces through one ``PlanLoader`` class:
 
@@ -7,13 +7,16 @@ Supports two execution surfaces through one ``PlanLoader`` class:
    only the covered units, and applies transforms.
 2. **Dataset / storage mode** (``PlanLoader.from_dataset(dataset, batch_size, ...)``, returned by
    ``ds.loader(...)`` and ``Storage.loader(...)``): reads multi-column batches through ``Storage``, compiles
-   v2 dict transforms into integer slots, and collates uniform tensors, nested ``MultiView`` outputs, metadata,
+   dict transforms into integer slots, and collates uniform tensors, nested ``MultiView`` outputs, metadata,
    and ragged 1D sequences (with right-padding and ``<col>_lengths``).
 
+Either mode shards each epoch across ranks, can resume mid-epoch (``state_dict`` / ``load_state_dict``), and on CUDA
+overlaps the host-to-device copy, GPU decode and fused views with the consumer's step (``stages.py``).
+
 Lossless speedups (partial multi-box decode, vectorized planner, slot compiler) are on by default
-(``optimize="exact"``). ``optimize="approx"`` adds reduced-size DCT decode and the C2 sparse contrast pivot,
-``optimize="off"`` (alias ``reference=True``) forces full-record decode and uncompiled reference ``apply``, and
-``disable={...}`` removes single rules (see :mod:`stable_datasets.loading.optimize`). Call
+(``optimize="exact"``). ``optimize="approx"`` adds reduced-size DCT decode and the view-level contrast pivot for
+sparse patches, ``optimize="off"`` (alias ``reference=True``) forces full-record decode and uncompiled reference
+``apply``, and ``disable={...}`` removes single rules (see :mod:`stable_datasets.loading.optimize`). Call
 ``loader.explain(analyze=True)`` for real byte/read/unit/ms profiling.
 """
 
@@ -26,19 +29,25 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..auto import hint
-from ..fallbacks import active_fallbacks, warn_once
-from ..fast.jax._core import resolve_backend_layout
-from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
-from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
-from ..fast.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
-from ..sources.stats import CacheStats, SourceStats
+from ..core.auto import hint
+from ..core.fallbacks import active_fallbacks, warn_once
+from ..storage.sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
 from ..transforms.compiler import CompiledPipeline, compile_pipeline, unflat_patch_target_keys
 from ..transforms.explain import ExplainReport, emit_fusion_break_warnings
 from ..transforms.explain import explain as explain_transform
+from ..transforms.kernels.jax._core import resolve_backend_layout
+from ..transforms.kernels.registry import (
+    FastSelection,
+    cuda_available,
+    decode_signature,
+    normalize_device,
+    select_fast,
+)
+from ..transforms.kernels.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
+from ..transforms.kernels.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
 from ..transforms.node import first_ops_by_key, node_of, walk
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
@@ -112,8 +121,8 @@ def _infer_loader_modality(planner: Planner | None, dataset: Any, transform: Any
             return "video"
         return None
     if dataset is not None and transform is not None and hasattr(dataset, "features"):
-        from ..features.image import Image
-        from ..features.video import Video
+        from ..core.features.image import Image
+        from ..core.features.video import Video
 
         raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
         sources = getattr(raw, "sources", ())
@@ -235,9 +244,9 @@ class LoaderExplainReport:
     source: str | None = None
     """``describe()`` of the loader's byte source, when it has one (``ObjectSource``)."""
     fallbacks: tuple[tuple[str, str], ...] = ()
-    """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.fallbacks``)."""
+    """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.core.fallbacks``)."""
     tip: str | None = None
-    """What materializing would change, when it would speed this loader up (see :mod:`stable_datasets.auto`)."""
+    """What materializing would change, when it would speed this loader up (see :mod:`stable_datasets.core.auto`)."""
 
     def __str__(self) -> str:
         lines = [
@@ -271,12 +280,12 @@ class LoaderExplainReport:
         if self.shm is not None:
             lines.append(f"  shared memory: {self.shm}" + (f"; to fit: {self.shm.advice()}" if self.shm.tight else ""))
         if self.decode_fast is not None:
-            lines.append(f"  site-1 decode: {self.decode_fast.summary()}")
+            lines.append(f"  decode stage: {self.decode_fast.summary()}")
         if self.view_fast is not None:
-            lines.append(f"  site-2 view: {self.view_fast.summary()}")
+            lines.append(f"  view stage: {self.view_fast.summary()}")
         if len(self.branch_view_fast) > 1:
             for b_name, b_sel in self.branch_view_fast:
-                lines.append(f"  site-2 view[{b_name}]: {b_sel.summary()}")
+                lines.append(f"  view stage[{b_name}]: {b_sel.summary()}")
         if self.transform_report is not None:
             for line in str(self.transform_report).splitlines():
                 lines.append(f"  {line}")
@@ -380,7 +389,7 @@ def _finalize_batch_backend(
 ) -> dict[str, Any]:
     unflat = unflat_patch_target_keys(transform)
     if backend == "jax":
-        from ..fast.jax import convert_batch_to_jax_layout
+        from ..transforms.kernels.jax import convert_batch_to_jax_layout
 
         return convert_batch_to_jax_layout(batch, layout, modality=modality, unflat_patch_keys=unflat)
     if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
@@ -413,7 +422,7 @@ def _finalize_batch_backend(
 
 def _block_jax(obj: Any) -> None:
     """Wait for any asynchronously dispatched ``jax.Array`` leaves (accurate ``explain(analyze=True)`` timings)."""
-    from ..fast.jax import is_jax_array
+    from ..transforms.kernels.jax import is_jax_array
 
     if is_jax_array(obj):
         obj.block_until_ready()
@@ -434,7 +443,7 @@ def _wrap_codec_fast_output(
     backend: str = "torch",
 ) -> dict[str, Any]:
     if backend == "jax":
-        from ..fast.jax import to_jax_array, to_jax_batch
+        from ..transforms.kernels.jax import to_jax_array, to_jax_batch
 
         if isinstance(fast_res, Mapping):
             out: dict[str, Any] = to_jax_batch(dict(fast_res))
@@ -516,12 +525,12 @@ def prefetch_plan(source, plan: Plan) -> int:
 
 
 def prepare_site2(plan: Plan, planner: Planner, prepared: Any, view_plan: Any) -> Any:
-    """The CPU half of the CUDA Site-2 views of a batch whose Site-1 CPU half is ``prepared`` (``None`` if not packable).
+    """The CPU half of the CUDA views of a batch whose decode-stage CPU half is ``prepared`` (``None`` if not packable).
 
     Safe in a CPU worker: it needs the canvas geometry (not pixels) and the drawn parameters rescaled for the batch's
     DCT scales, exactly what :func:`decode_batch_bytes` derives from the decoded canvas."""
-    from ..fast.gpu_jpeg import CanvasPlan, DecodedCanvas
-    from ..fast.views import prepare_view_launches
+    from ..codecs.gpu_jpeg import CanvasPlan, DecodedCanvas
+    from ..transforms.kernels.views import prepare_view_launches
 
     if view_plan is None or not isinstance(prepared, CanvasPlan):
         return None
@@ -557,13 +566,13 @@ def decode_batch_bytes(
     views: Any = None,
     fused_views: bool = True,
 ) -> dict:
-    """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
+    """Decode a fetched batch (decode-stage), run its views / chain (view-stage), and collate it.
 
-    ``prepared`` is the CPU half of the Site-1 decode and ``views`` the packed launch arrays of the Site-2 views, when
+    ``prepared`` is the CPU half of the decode and ``views`` the packed launch arrays of the views, when
     a worker already built them (see ``prepare_decode`` and ``prepare_site2``)."""
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
-        from ..fast.jax import require_jax
+        from ..transforms.kernels.jax import require_jax
 
         require_jax()
 
@@ -792,7 +801,7 @@ class _CudaStage:
     """How a dataset-backed pipeline splits between CPU workers and the main-process CUDA stream.
 
     ``prefix`` (per-sample ops that cannot run on a GPU) executes in the workers; ``suffix`` is executed as fused
-    Site-2 views on the CUDA stream with the parameters the worker drew. ``view_fast`` / ``branch_view_fast`` are the
+    views on the CUDA stream with the parameters the worker drew. ``view_fast`` / ``branch_view_fast`` are the
     ``cuda`` selections of ``suffix``.
     """
 
@@ -878,7 +887,7 @@ def _prepare_site2(
     reference: bool,
     ragged: bool = False,
 ) -> tuple[dict[str, Any], Any, Any] | None:
-    """Stack the batch's source tensors and draw Site-2 parameters, on the CPU.
+    """Stack the batch's source tensors and draw view-stage parameters, on the CPU.
 
     Returns ``(src_batch, params, raw_transform)``, or ``None`` (before ``rng`` is touched) when the batch cannot use a
     fused view: a reference run, an unmatched pipeline, or source tensors that are not uniform across the batch.
@@ -985,7 +994,7 @@ def _try_dataset_site2_batch(
     spec: _DatasetBatchSpec,
     rng: np.random.Generator,
 ) -> tuple[dict[str, Any] | None, Any | None]:
-    """Fast Site-2 batch path for storage-backed datasets when all source tensors in the batch have uniform shapes.
+    """Fast view-stage batch path for storage-backed datasets when all source tensors in the batch have uniform shapes.
 
     Returns ``(batch_or_none, drawn_params_or_none)`` so a fallback never double-consumes ``rng``.
     """
@@ -1010,7 +1019,7 @@ def _try_dataset_site2_batch(
     if spec.backend == "jax":
         extras_only = {k: v for k, v in fast_out.items() if not _is_jax_value(v)}
         if extras_only:
-            from ..fast.jax import to_jax_batch
+            from ..transforms.kernels.jax import to_jax_batch
 
             for k, v in extras_only.items():
                 fast_out[k] = to_jax_batch(v)
@@ -1022,7 +1031,7 @@ def _try_dataset_site2_batch(
 
 
 def _is_jax_value(v: Any) -> bool:
-    from ..fast.jax import is_jax_array
+    from ..transforms.kernels.jax import is_jax_array
 
     if isinstance(v, Mapping):
         return all(_is_jax_value(x) for x in v.values())
@@ -1081,7 +1090,7 @@ def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[st
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
-    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, Site-2 FAST, and collator."""
+    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, fused views, and collator."""
     if spec.series is not None:
         from .series import finish_series_cpu, read_series_batch
 
@@ -1093,7 +1102,7 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
 def build_samples_batch(
     samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator
 ) -> dict[str, Any]:
-    """Transform and collate formatted ``samples`` into one batch: the slot compiler, Site-2 FAST view (on
+    """Transform and collate formatted ``samples`` into one batch: the slot compiler, fused view (on
     ``spec.device``) and collator of a dataset loader. ``rng`` draws the transform parameters (a ``SampleRngs``)."""
     fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
     if fast_batch is not None:
@@ -1143,7 +1152,7 @@ def build_dataset_batch_staged(spec: _DatasetBatchSpec, b: int) -> StagedBatch:
     """CPU-worker stage of a CUDA dataset loader for batch ``b``: a :class:`StagedBatch` of CPU tensors.
 
     With a ``cuda`` split, the CPU-only prefix runs here and the GPU suffix is left for the main-process CUDA stream;
-    otherwise the whole pipeline (including its CPU Site-2 fast path) runs here and the stream only copies the batch.
+    otherwise the whole pipeline (including its CPU view-stage fast path) runs here and the stream only copies the batch.
     """
     if spec.series is not None:
         from .series import read_series_batch, stage_series
@@ -1175,7 +1184,7 @@ def torch_default_convert(batch: Any) -> Any:
 
 
 def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: Any) -> dict[str, Any]:
-    """CUDA stage of a dataset loader: copy to ``device`` and, for a ``"view"`` batch, run the fused Site-2 views."""
+    """CUDA stage of a dataset loader: copy to ``device`` and, for a ``"view"`` batch, run the fused views."""
     if staged.kind == "ready":
         return to_device(staged.batch, device)
     cs = spec.cuda
@@ -1190,7 +1199,7 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
         keep_unused=getattr(raw, "keep_unused", True),
     )
     if out is None:
-        raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
+        raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
     for k, v in to_device(staged.extras, device).items():
         out.setdefault(k, v)
     _with_ragged_lengths(out, spec.ragged_keys)
@@ -1200,9 +1209,9 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
 
 
 def _detect_ragged_keys(features, columns: Sequence[str] | None) -> tuple[str, ...]:
-    from ..features.audio import Audio
-    from ..features.series import Series
-    from ..features.text import Tokens
+    from ..core.features.audio import Audio
+    from ..core.features.series import Series
+    from ..core.features.text import Tokens
 
     active = list(features.keys()) if columns is None else list(columns)
     return tuple(k for k in active if isinstance(features.get(k), (Series, Audio, Tokens)))
@@ -1213,7 +1222,7 @@ def _resolve_pad_value(
     columns: Sequence[str] | None,
     pad_value: float | int | Mapping[str, float | int] | None,
 ) -> float | int | dict[str, float | int]:
-    from ..features.text import Tokens
+    from ..core.features.text import Tokens
 
     if pad_value is not None:
         return dict(pad_value) if isinstance(pad_value, Mapping) else pad_value
@@ -1256,7 +1265,7 @@ def _plan_cuda_stage(
     """Split ``transform`` for a CUDA loader, or ``None`` when the whole pipeline must run in the CPU workers.
 
     The CPU-only prefix (up to the last plain Python / PIL / numpy callable) stays in the workers; the rest runs as fused
-    Site-2 views on the CUDA stream, provided a ``cuda`` view entry matches it.
+    views on the CUDA stream, provided a ``cuda`` view entry matches it.
     """
     if transform is None or not isinstance(transform, _V2_TRANSFORM_TYPES):
         return None
@@ -1320,7 +1329,7 @@ class _HybridStage:
     """Hybrid codec split: CPU workers decode and run ``prefix``; the CUDA stream runs the fused ``suffix`` view.
 
     Used when the codec has no GPU decoder, or a CPU-only op precedes GPU-capable ops. ``prefix`` is ``None`` when
-    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a Site-2 view on a
+    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a view on a
     canvas the workers packed (``view_fast`` / ``branch_view_fast`` are its ``cuda`` selections).
     """
 
@@ -1372,7 +1381,7 @@ def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np
     ``pin`` allocates the canvas in pinned host memory, so the host-to-device copy needs no staging copy."""
     import torch
 
-    from ..fast.gpu_jpeg import DecodedCanvas
+    from ..codecs.gpu_jpeg import DecodedCanvas
 
     if not xs or not all(isinstance(x, torch.Tensor) and x.ndim == 3 for x in xs):
         return None
@@ -1491,8 +1500,8 @@ def stage_codec_hybrid(
 
 
 def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, device: Any, layout: str):
-    """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused Site-2 view."""
-    from ..fast.gpu_jpeg import DecodedCanvas
+    """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused view."""
+    from ..codecs.gpu_jpeg import DecodedCanvas
 
     meta = staged.params["meta"]
     canvas = DecodedCanvas(canvas=to_device(staged.src["canvas"], device), **meta)
@@ -1505,7 +1514,7 @@ def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, dev
         layout=layout,
     )
     if fast_res is None:
-        raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
+        raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
     wrapped = _wrap_codec_fast_output(fast_res, staged.plan, staged.index, key, backend="torch")
     batch = _finalize_batch_backend(wrapped, backend="torch", layout=layout, modality="img2d", transform=hybrid.suffix)
     return to_device(batch, device)
@@ -1538,7 +1547,7 @@ def _dataset_pipeline(
     workers: int,
     warn_fusion_breaks: bool,
 ) -> _DatasetPipeline:
-    """Resolve, fold and compile ``transforms`` against ``view.features`` and select its Site-2 view and CUDA split.
+    """Resolve, fold and compile ``transforms`` against ``view.features`` and select its view and CUDA split.
 
     ``view`` is anything with ``features`` (a dataset, or the column description of a shard stream)."""
     reference = not optimization.fused_views
@@ -1610,7 +1619,7 @@ class PlanLoader:
     With ``device="cpu"`` (or ``backend="jax"``) the workers produce finished batches. With a CUDA ``device`` they run
     only what cannot run on a GPU (reads, CPU decode, plain Python / PIL / numpy callables) and pass compressed bytes or
     stacked tensors, pinned, to the main process, where a dedicated ``torch.cuda.Stream`` runs the non-blocking
-    host-to-device copy, Site-1 GPU decode and Site-2 fused views one batch ahead of the consumer. Workers never create
+    host-to-device copy, GPU decode and view-stage fused views one batch ahead of the consumer. Workers never create
     a CUDA context, so ``workers > 0`` is safe under Slurm / DDP without NVIDIA MPS.
 
     ``persistent_workers`` defaults to ``workers > 0`` and ``pin_memory`` to ``device`` being CUDA. Call
@@ -1659,7 +1668,7 @@ class PlanLoader:
             backend, layout = _dataset_spec.backend, _dataset_spec.layout  # type: ignore[assignment]
         self.array_backend, self.layout = resolve_backend_layout(backend, layout)
         if self.array_backend == "jax":
-            from ..fast.jax import require_jax
+            from ..transforms.kernels.jax import require_jax
 
             require_jax()
         self.optimization = resolve_optimization(optimize, disable, reference)
@@ -1795,7 +1804,7 @@ class PlanLoader:
 
         ``device="cuda"`` (or ``"cuda:N"`` / ``torch.device``) yields CUDA batches. CPU ``workers`` read, format and run
         any op that cannot run on a GPU; a dedicated CUDA stream in this process copies each batch (pinned,
-        non-blocking) and runs the Site-2 fused views one batch ahead of your training step. See :meth:`explain`.
+        non-blocking) and runs the view-stage fused views one batch ahead of your training step. See :meth:`explain`.
         ``pin_memory`` defaults to ``True`` for CUDA (the DataLoader's pin thread, or for batches of 16 MB or more
         a pool of threads, :func:`~stable_datasets.loading.stages.pin_ahead`), and ``persistent_workers`` to
         ``workers > 0``; ``prefetch`` is the DataLoader's ``prefetch_factor``.
@@ -1816,7 +1825,7 @@ class PlanLoader:
         reference = not optimization.fused_views
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
-            from ..fast.jax import require_jax
+            from ..transforms.kernels.jax import require_jax
 
             require_jax()
         dev = _canonical_device(device, eff_backend)
@@ -2188,12 +2197,12 @@ class PlanLoader:
         """Bytes of the tensors one batch hands from the workers to the CUDA stage, from what is known without reading a
         batch; ``0`` when that is not known (compressed image and video bytes, volumes, any other pipeline), which stays
         below :data:`PIN_AHEAD_MIN_BYTES`. A series window crosses as its kept patches only when the chain ends in a
-        ``PatchMask`` (:func:`stable_datasets.fast.timeseries.gather_kept`)."""
+        ``PatchMask`` (:func:`stable_datasets.transforms.kernels.timeseries.gather_kept`)."""
         spec = self._dataset_spec
         s = None if spec is None else spec.series
         if s is None:
             return 0
-        from ..fast.timeseries import gathers_kept
+        from ..transforms.kernels.timeseries import gathers_kept
 
         steps = int(s.crop.length)
         if s.stage is not None and spec.cuda is not None and gathers_kept(s.stage.suffix.ops):
@@ -2267,7 +2276,7 @@ class PlanLoader:
         if not self.cuda:
             if self.array_backend == "jax" and self.workers > 0:
                 # Workers cross IPC as NumPy/torch (never pickling jax.Arrays); re-wrap as jax.Array here.
-                from ..fast.jax import to_jax_batch
+                from ..transforms.kernels.jax import to_jax_batch
 
                 for batch in loader:
                     yield to_jax_batch(batch)
@@ -2284,7 +2293,7 @@ class PlanLoader:
             batches = pin_ahead(batches, device)
 
         def check_deferred() -> None:
-            from ..fast.video_decode import finish_deferred_h264
+            from ..codecs.video_decode import finish_deferred_h264
 
             finish_deferred_h264(device)
 
@@ -2299,7 +2308,7 @@ class PlanLoader:
     def materialize(
         self, mode: Literal["separate", "in_place"], *, into=None, storage=None, **overrides
     ) -> PlanLoader:
-        """This loader over the layout its pipeline wants (see :mod:`stable_datasets.auto`), written once.
+        """This loader over the layout its pipeline wants (see :mod:`stable_datasets.core.auto`), written once.
 
         ``mode="separate"`` writes another dataset (``ds.materialize``: a repeat call finds it and writes nothing) and
         leaves ``ds`` as it is; ``mode="in_place"`` replaces the store of ``ds``, which then reads the new one. There is
@@ -2308,7 +2317,7 @@ class PlanLoader:
         it. Returns a new loader (this one is closed) over the same ``ds.loader(...)`` arguments, or this one when the
         dataset already has the layout. Call it before iterating: the new loader starts from the first batch.
         """
-        from ..auto import plan_of
+        from ..core.auto import plan_of
 
         plan = plan_of(self)
         made = plan.materialize(mode, into=into, storage=storage, **overrides)
@@ -2363,8 +2372,8 @@ class PlanLoader:
             if cs is not None:
                 if cs.prefix is not None and spec.series is None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in cs.prefix.ops]
-                worker += ["stack site-2 inputs", "collate extras"]
-                label = f"site-2 view {_view_label(cs.view_fast, cs.branch_view_fast)}"
+                worker += ["stack view stage inputs", "collate extras"]
+                label = f"view stage {_view_label(cs.view_fast, cs.branch_view_fast)}"
                 trailing = [
                     bp.ops[j].name
                     for bp in cs.view_plan.branches
@@ -2379,14 +2388,14 @@ class PlanLoader:
                 if spec.transform is not None:
                     view = _view_label(self.view_fast, self.branch_view_fast)
                     worker.append(
-                        "transform (site-2 " + view + ")" if view != "reference" else "transform (per sample)"
+                        "transform (view stage " + view + ")" if view != "reference" else "transform (per sample)"
                     )
                 worker.append("collate")
                 if self.cuda:
                     main = [h2d]
                     if spec.transform is not None:
                         note = (
-                            "no CUDA site-2 view matches this pipeline (or reference=True), so it runs entirely in "
+                            "no CUDA view stage matches this pipeline (or reference=True), so it runs entirely in "
                             "the CPU workers and only the copy runs on the stream"
                         )
         else:
@@ -2408,7 +2417,7 @@ class PlanLoader:
                 decode = (
                     "none (raw chunks)" if comps == ["none"] else f"nvcomp {'/'.join(comps)} into one device arena"
                 )
-                main = [h2d, f"site-1 decode {decode}", f"site-2 view FAST[{sig}.triton] (Triton chunk-table gather)"]
+                main = [h2d, f"decode stage {decode}", f"view stage FAST[{sig}.triton] (Triton chunk-table gather)"]
                 note = (
                     "the CPU workers only read chunk bytes; the stream decompresses, crops, flips, normalizes"
                     + (" and patchifies" if sig == "vol3d.sparse_patches" else "")
@@ -2421,17 +2430,17 @@ class PlanLoader:
                         worker.insert(2, "prepare decode (canvas geometry, per-MCU offsets)")
                 main = [
                     h2d,
-                    f"site-1 decode {dec}",
-                    f"site-2 view {view}" if view != "reference" else "apply chain (cuda)",
+                    f"decode stage {dec}",
+                    f"view stage {view}" if view != "reference" else "apply chain (cuda)",
                 ]
             elif self.codec_stage == "hybrid":
                 hy = self._hybrid
                 assert hy is not None
-                worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
+                worker = ["plan", "fetch compressed bytes", f"decode stage {dec} (cpu)"]
                 if hy.prefix is not None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in hy.prefix.ops]
                 worker.append("pack decoded canvas (pinned)")
-                label = f"site-2 view {view}"
+                label = f"view stage {view}"
                 trailing = [
                     bp.ops[j].name
                     for bp in hy.view_plan.branches
@@ -2446,10 +2455,10 @@ class PlanLoader:
                     note = "a CPU-only op precedes GPU-capable ops, so workers decode and run it; the stream runs the rest"
                 else:
                     why = None if self._cuda_decode is None else self._cuda_decode.fallback_reason
-                    note = f"no CUDA site-1 decode matches this codec ({why}), so workers decode and the stream runs the views"
+                    note = f"no CUDA decode stage matches this codec ({why}), so workers decode and the stream runs the views"
             else:
-                worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
-                worker.append(f"site-2 view {view} (cpu)" if view != "reference" else "apply chain (cpu)")
+                worker = ["plan", "fetch compressed bytes", f"decode stage {dec} (cpu)"]
+                worker.append(f"view stage {view} (cpu)" if view != "reference" else "apply chain (cpu)")
                 worker.append("collate")
                 if self.cuda:
                     main = [h2d]
@@ -2458,7 +2467,7 @@ class PlanLoader:
                     note = (
                         "the chain has a CPU-only op, so decode and the chain run in the CPU workers"
                         if chain_cpu
-                        else f"no CUDA site-1 decode matches this codec ({why}), so decode runs in the CPU workers"
+                        else f"no CUDA decode stage matches this codec ({why}), so decode runs in the CPU workers"
                     )
         return tuple(worker), tuple(main), note
 

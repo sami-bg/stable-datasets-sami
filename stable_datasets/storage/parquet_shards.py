@@ -19,9 +19,9 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..features import ClassLabel, Image, Sequence, Value
-from ..schema import Features, infer_feature
-from ..sources.shards import RangeFile, ShardFile
+from ..core.features import ClassLabel, Image, Sequence, Value
+from ..core.schema import Features, infer_feature
+from .sources.shards import RangeFile, ShardFile
 
 
 def write_parquet_shard(
@@ -90,10 +90,6 @@ def open_file(shard: ShardFile, info: ParquetInfo) -> pq.ParquetFile:
 
 def read_row_group(pf: pq.ParquetFile, index: int, columns: list[str] | None) -> pa.Table:
     return pf.read_row_group(index, columns=columns, use_threads=False)
-
-
-def table_bytes(table: pa.Table) -> int:
-    return int(table.nbytes)
 
 
 def _unwrap(value):

@@ -18,9 +18,9 @@ import numpy as np
 from PIL import Image as PILImage
 
 from stable_datasets import MaterializeWarning
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop
 
@@ -68,7 +68,7 @@ def main() -> None:
     print(f"after:  {len(fast)} rows, {size_mb(root / 'photos'):.2f} MB, layout {fast.storage.layout}")
     print("provenance:", (root / "photos" / "materialize.json").read_text().replace("\n", " ")[:110], "...")
 
-    # 3) the planner reads the new bytes with the FAST partial-MCU decode and fused views
+    # 3) the planner reads the new bytes with the fused partial-MCU decode and fused views
     loader = fast.loader(16, transforms=Compose(RandomResizedCrop(32), Flip(), Normalize()), shuffle=True)
     batch = next(iter(loader))
     print("batch:", tuple(batch["image"].shape), batch["label"][:8].tolist())

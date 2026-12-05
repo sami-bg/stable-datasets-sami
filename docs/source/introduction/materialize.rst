@@ -109,7 +109,7 @@ fetches the image, so a transient fetch error fails that item and not the whole 
 decoding them (a JPEG's header and closing marker, any other format with Pillow's ``verify``); with ``"raise"`` nothing
 is checked beyond what a build always did. ``materialize`` guards every column's prep. An error raised by the
 builder's own ``_iter_examples`` ends that generator, so it still aborts the build, and a video store is written in one
-pass, so ``on_error`` is refused for it. ``stable_datasets.quarantine.ErrorPolicy`` is the mechanism itself, for
+pass, so ``on_error`` is refused for it. ``stable_datasets.core.quarantine.ErrorPolicy`` is the mechanism itself, for
 streaming ingest.
 
 Chaining and provenance
@@ -124,7 +124,7 @@ upscaled) or encode a JPEG a second time. Materialize from the canonical dataset
 
 Image columns are stored as restart-coded JPEG: a restart marker after every MCU, so any MCU decodes alone. The
 store is an ordinary row store (``ds[i]`` works), and ``ds.loader(...)`` reads it through the planner, so the ``FAST``
-site-1 decode (partial-MCU, CPU or CUDA) and the fused site-2 views apply:
+the decode stage (partial-MCU, CPU or CUDA) and the fused view stage apply:
 
 .. code-block:: python
 

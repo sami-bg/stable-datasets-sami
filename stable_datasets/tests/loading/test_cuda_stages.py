@@ -20,7 +20,7 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.fast import registry
+from stable_datasets.core.schema import Features, Image, Value
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, engine, stages
 from stable_datasets.loading._batches import make_control, write_control
 from stable_datasets.loading.stages import (
@@ -31,9 +31,9 @@ from stable_datasets.loading.stages import (
     split_cpu_prefix,
     unpack_staged,
 )
-from stable_datasets.schema import Features, Image, Value
-from stable_datasets.sources import LocalSource
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
+from stable_datasets.transforms.kernels import registry
 
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
@@ -294,12 +294,12 @@ def test_explain_shows_cpu_worker_and_cuda_stream_split(tmp_path, fake_cuda):
     fused = str(ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2).explain())
     assert "CPU stage in 2 DataLoader worker(s)" in fused and "CUDA stage on a dedicated stream" in fused
     assert "persistent" in fused and "pin_memory" in fused
-    assert "cuda stream: h2d (non-blocking, pinned) -> site-2 view FAST[img2d.dense_ssl.gpu]" in fused
-    assert "cpu workers: sample rows -> read rows (storage) -> format columns -> stack site-2 inputs" in fused
+    assert "cuda stream: h2d (non-blocking, pinned) -> view stage FAST[img2d.dense_ssl.gpu]" in fused
+    assert "cpu workers: sample rows -> read rows (storage) -> format columns -> stack view stage inputs" in fused
 
     split = ds.loader(4, transforms=_prefixed_tf(), device="cuda", workers=2, warn_fusion_breaks=False).explain()
     assert any("cpu-only op" in s and "_invert" in s for s in split.worker_stages)
-    assert split.main_stages[-1].startswith("site-2 view FAST[")
+    assert split.main_stages[-1].startswith("view stage FAST[")
 
     ref = ds.loader(4, transforms=_fused_tf(), device="cuda", reference=True).explain()
     assert ref.main_stages == ("h2d (non-blocking, pinned)",) and ref.stage_note
@@ -597,7 +597,7 @@ def test_staged_batch_pin_hook_handles_nested_tensors_and_passthrough():
 def _jpeg_planner(tmp_path, n=18, size=64, reference_sampler=True):
     pytest.importorskip("numba")
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=n, h=size, w=size, seed=11)
     coded = restart_coded(imgs, quality=90, subsampling=2)
@@ -630,7 +630,7 @@ def test_codec_loader_without_cuda_decode_runs_decode_in_workers_and_views_on_st
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, pin_memory=False)
     assert loader.codec_stage == "hybrid"
     report = loader.explain()
-    assert "no CUDA site-1 decode matches" in str(report)
+    assert "no CUDA decode stage matches" in str(report)
     ref = list(PlanLoader(planner, source, batch_size=4, seed=55))
     got = list(loader)
     loader.close()
@@ -647,7 +647,7 @@ def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_p
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=workers, pin_memory=False)
     assert loader.codec_stage == "bytes" and loader.exec_device == "cuda"
     text = str(loader.explain())
-    assert "pack into contiguous uint8 tensor" in text and "site-1 decode FAST[jpeg_restart.gpu" in text
+    assert "pack into contiguous uint8 tensor" in text and "decode stage FAST[jpeg_restart.gpu" in text
 
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, 2)
@@ -790,7 +790,7 @@ def test_cuda_stream_prefetch_keeps_default_stream_and_memory_safe_under_compute
 @needs_cuda
 @pytest.mark.gpu
 def test_cuda_codec_loader_site1_gpu_decode_and_site2_match_cpu_reference(tmp_path):
-    from stable_datasets.fast.registry import cuda_triton_available
+    from stable_datasets.transforms.kernels.registry import cuda_triton_available
 
     if not cuda_triton_available():
         pytest.skip("needs Triton")

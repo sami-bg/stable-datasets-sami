@@ -23,11 +23,11 @@ pytest.importorskip("imagecodecs")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import ImagePrep, jpeg_restart
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.loading import PlanLoader, SamplingIndex, Tissue, coerce_sampler
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.storage import TileStorage, layout_class
 from stable_datasets.storage._slides import ArraySlide, OpenSlideSlide, TiffSlide, open_slide, otsu, saturation
 
@@ -466,7 +466,7 @@ def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tiff_slide, 
     assert isinstance(loader, PlanLoader)
     text = str(loader.explain())
     assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
+    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
 
 
 @pytest.mark.parametrize("reference", [True, False])
@@ -619,7 +619,7 @@ def test_paired_loader_runs_the_fused_paired_spatial_view(tmp_path):
     ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
     loader = ds.loader(4, transforms=PAIRED, level=0, sampler=Tissue(0.2), batches=2, seed=1)
     text = str(loader.explain())
-    assert "site-2 view: FAST[img2d.paired_spatial.cpu]" in text
+    assert "view stage: FAST[img2d.paired_spatial.cpu]" in text
     for batch in loader:
         assert batch["image"].shape == (4, 3, 24, 24) and batch["image"].dtype == torch.float32
         assert batch["mask"].shape == (4, 24, 24) and batch["mask"].dtype == torch.uint8

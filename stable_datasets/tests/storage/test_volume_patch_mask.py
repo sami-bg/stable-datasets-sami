@@ -1,5 +1,5 @@
-"""3D volumetric patch masking on ``VolumeStorage``: MAE random and I-JEPA block ``PatchMask3D`` with chunk skipping (Site 1)
-and the fused ``vol3d.sparse_patches`` kernel (Site 2). Everything runs offline on synthetic volumes; a voxel's value is
+"""3D volumetric patch masking on ``VolumeStorage``: MAE random and I-JEPA block ``PatchMask3D`` with chunk skipping (decode-stage)
+and the fused ``vol3d.sparse_patches`` kernel (view-stage). Everything runs offline on synthetic volumes; a voxel's value is
 its linear index so a token says exactly where it came from. The GPU tests need CUDA and are skipped without one."""
 
 # ruff: noqa: E402  (the imports follow the importorskip checks)
@@ -16,14 +16,14 @@ pytest.importorskip("lz4")
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import VolumeChunks
-from stable_datasets.fast import registry, select_view_fast
-from stable_datasets.fast.views import execute_view_fast_dict
+from stable_datasets.core.schema import Features, Volume
 from stable_datasets.loading import EpochSampler
-from stable_datasets.schema import Features, Volume
 from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 from stable_datasets.tests.storage.test_volume_storage import build, decoder, spy_chunk_decodes  # noqa: F401
 from stable_datasets.transforms import compile_pipeline
+from stable_datasets.transforms.kernels import registry, select_view_fast
+from stable_datasets.transforms.kernels.views import execute_view_fast_dict
 from stable_datasets.transforms.signatures import match_ops_signature
 
 
@@ -115,7 +115,7 @@ def patchify(volume: np.ndarray, patch, idx) -> np.ndarray:
     return np.stack(out)
 
 
-# -- Site 1: only the chunks a kept cubelet touches are read -----------------------------------------------------------
+# -- decode-stage: only the chunks a kept cubelet touches are read -----------------------------------------------------------
 
 
 def centre_pipeline(**mask):
@@ -194,7 +194,7 @@ def test_a_keep_ratio_of_one_reads_the_whole_crop(aligned):
     )
 
 
-# -- FAST (Site 1 + Site 2) equals the reference -----------------------------------------------------------------------
+# -- FAST (decode-stage + view-stage) equals the reference -----------------------------------------------------------------------
 
 
 def aug_pipeline(**mask):
@@ -361,7 +361,7 @@ def test_signature_takes_the_mask_only_last_after_one_crop():
     )
 
 
-# -- Site 2 on its own: CPU kernel, then the CUDA entry on CPU tensors and on a real GPU -------------------------------
+# -- view-stage on its own: CPU kernel, then the CUDA entry on CPU tensors and on a real GPU -------------------------------
 
 
 def _whole_batch(device, channels=2):
