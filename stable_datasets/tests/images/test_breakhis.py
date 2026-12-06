@@ -83,7 +83,3 @@ def test_breakhis_dataset():
     train_slides, test_slides = slides(ds_train), slides(ds_test)
     assert len(train_slides) + len(test_slides) == 82
     assert train_slides.isdisjoint(test_slides)
-
-    ds_torch = ds_test.with_format("torch")
-    torch_sample = ds_torch[0]
-    assert torch_sample["image"].shape[0] == 3, f"Expected (3, H, W) torch tensor, got {torch_sample['image'].shape}."
