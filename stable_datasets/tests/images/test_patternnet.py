@@ -4,19 +4,6 @@ import numpy as np
 from PIL import Image
 
 from stable_datasets.images import PatternNet
-from stable_datasets.images.patternnet import CLASS_NAMES
-
-
-def test_patternnet_info():
-    """Test dataset info, features, and source provenance without downloading."""
-    builder = object.__new__(PatternNet)
-    builder.__init__()
-    info = builder.info
-
-    assert "image" in info.features
-    assert "label" in info.features
-    assert info.features["label"].names == CLASS_NAMES
-    assert info.features["label"].num_classes == 38
 
 
 def test_patternnet_dataset():

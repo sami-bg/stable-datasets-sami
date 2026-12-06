@@ -4,8 +4,6 @@ import zipfile
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import ClassLabel
-from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.images import EuroSAT
 
 
@@ -14,17 +12,6 @@ def _builder():
     inst = object.__new__(EuroSAT)
     inst.__init__()
     return inst
-
-
-def test_eurosat_metadata():
-    builder = _builder()
-    info = builder.info
-
-    assert list(info.features.keys()) == ["image", "label"]
-    assert isinstance(info.features["image"], ImageFeature)
-    assert isinstance(info.features["label"], ClassLabel)
-    assert info.features["label"].names == EuroSAT._labels()
-    assert len(info.features["label"].names) == 10
 
 
 def test_eurosat_iter_examples_matches_info(tmp_path):

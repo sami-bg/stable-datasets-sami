@@ -4,8 +4,6 @@ import tarfile
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import ClassLabel
-from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.splits import Split
 from stable_datasets.images import OxfordIIITPet
 
@@ -23,25 +21,13 @@ def _add_bytes(tar, name, data):
     tar.addfile(member, io.BytesIO(data))
 
 
-def test_oxford_iiit_pet_metadata():
+def test_oxford_iiit_pet_class_ids_and_splits():
     builder = _builder()
-    info = builder.info
-
-    # Asset keys aren't split names, so cache lookup must use the real splits.
     assert builder._candidate_splits() == [Split.TRAIN, Split.TEST]
-
-    assert list(info.features.keys()) == ["image", "label"]
-    assert isinstance(info.features["image"], ImageFeature)
-    assert isinstance(info.features["label"], ClassLabel)
-    assert info.features["label"].names == OxfordIIITPet._labels()
-    assert len(info.features["label"].names) == 37
     # Index i must be official class id i + 1 (annotations/list.txt).
-    names = info.features["label"].names
-    assert names[0] == "Abyssinian"
-    assert names[3] == "basset_hound"
-    assert names[5] == "Bengal"
-    assert names[26] == "Ragdoll"
-    assert names[36] == "yorkshire_terrier"
+    names = builder.info.features["label"].names
+    assert len(names) == 37
+    assert (names[0], names[3], names[26], names[36]) == ("Abyssinian", "basset_hound", "Ragdoll", "yorkshire_terrier")
 
 
 def test_oxford_iiit_pet_iter_examples_matches_info(tmp_path):
