@@ -52,6 +52,15 @@ Detailed per-change notes for this release live in the git history; this is the 
 - `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale
   repeated, RGBA drops alpha). `torchvision` `ToTensor`, `v2.ToImage`, `v2.ToDtype(torch.float32, scale=True)` and `v2.RGB`
   lower to them. An op whose per-sample outputs differ in shape now returns a list instead of failing to stack.
+- Image augmentations missing next to the fused kernels, each one class that runs per sample, batched on CPU / CUDA
+  tensors and natively on `jax.numpy` arrays, and agrees with `torchvision.transforms.v2`: `RandomRotation`,
+  `RandomAffine`, `RandomPerspective` (one batched `grid_sample` / JAX gather warp, `fill` a fraction of the full range),
+  `RandomErasing` (scalar, per-channel or `"random"` value), `RandomInvert` (a `Solarize` with a zero threshold),
+  `RandomPosterize`, `RandomEqualize`, `RandomAutocontrast`, `RandomAdjustSharpness`, `RandomChannelPermutation` and
+  `RandAugment` (the `torchvision` op space and magnitudes). `GaussianNoise(time_axis=None)` adds noise to images and
+  volumes (with `mean=` and `clip=` for series too). Their `torchvision` / `v2` counterparts lower to them, so they
+  trail a fused view kernel without a `FusionBreakWarning`, and a `ToImage` right after the crop (`RandomResizedCrop`,
+  `ToImage`, `ToDtype(float32, scale=True)`, `Normalize`) no longer leaves `Normalize` outside the view kernel.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.
 
