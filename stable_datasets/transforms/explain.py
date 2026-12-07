@@ -37,6 +37,7 @@ from .ops import (
     RandomResizedCrop,
     Resize,
     Solarize,
+    ToImage,
     _UnmarkedCallable,
 )
 from .random import RandomApply, RandomChoice
@@ -66,7 +67,7 @@ class CompileFallbackWarning(PerformanceWarning, RuntimeWarning):
     ``PerformanceWarning``, once per reason)."""
 
 
-_VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize)
+_VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize, ToImage)
 _AUDIO_TS_FUSABLE_TYPES = (
     NanFill,
     InstanceNorm1D,
@@ -344,7 +345,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
                 if isinstance(op, ColorJitter) and op.contrast > 0.0 and op.contrast_pivot != "view":
                     sparse_blocked = True
                     break
-                if not isinstance(op, (Flip, ColorJitter, Grayscale, Solarize, Normalize, FittedOp)):
+                if not isinstance(op, (Flip, ColorJitter, Grayscale, Solarize, Normalize, FittedOp, ToImage)):
                     sparse_blocked = True
                     break
             if not sparse_blocked:
