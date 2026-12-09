@@ -1,11 +1,13 @@
-"""The planner's :class:`Records` of a video store: where each video's bytes are and what ``H264`` / ``JpegFrames``
-need to address its frames, built once from the store and cached next to it.
+"""The planner's :class:`Records` of a video store: where each video's bytes are and what ``H264`` / ``Mp4Clips`` /
+``JpegFrames`` need to address its frames, built once from the store and cached next to it.
 
-An MP4 store keeps each video as one blob, so its records point into the Lance files; the frame sizes, the coded
-geometry and where each video's slice records start go into ``_clips.h264.npz``, and the slice records themselves
-(every frame's slices: where they sit in the frame, how long they are, where their data starts, their quantizer: the
-GPU decoder's input, copied from the store's slice index) into ``_clips.h264.slices.npy``, a flat array the loader's
-processes memory-map. A JPEG store keeps one blob per frame; the planner addresses a video as one byte range, so its
+An MP4 store keeps each video as one blob, so its records point into the Lance files. A ``"fast"`` (baseline) store has
+a slice index: the frame sizes, the coded geometry and where each video's slice records start go into
+``_clips.h264.npz``, and the slice records themselves (every frame's slices: where they sit in the frame, how long they
+are, where their data starts, their quantizer: the GPU decoder's input, copied from the store's slice index) into
+``_clips.h264.slices.npy``, a flat array the loader's processes memory-map. A ``"compact"`` (High profile) store has no
+slice index and B-frames, so a video is not addressable below the whole MP4: ``_clips.mp4-clips.npz`` holds the frame
+counts and sizes, and the video is the one unit a clip reads. A JPEG store keeps one blob per frame; the planner addresses a video as one byte range, so its
 frames' scan data are packed back to back, behind the one JPEG header they share, in ``_clips.jpeg.bin`` (the same
 bytes as the frames, in one file) with their segment lengths in ``_clips.jpeg.npz``.
 """
@@ -18,25 +20,35 @@ from pathlib import Path
 import numpy as np
 
 
-def clip_records(cache: Path, store: str, codec: str):
+_KEYS = {
+    "h264": ("T", "h", "w", "transposed", "first", "keyint", "mb_h", "mb_w", "chroma_off", "slice_off"),
+    "mp4-clips": ("T", "h", "w", "transposed", "keyint"),
+    "jpeg": ("T", "h", "w", "mcu_h", "mcu_w", "sos_end"),
+}
+
+
+def clip_records(cache: Path, store: str, codec: str, info: dict | None = None):
     """The :class:`Records` of every video of the video store at ``store`` (cache directory ``cache``), in store
-    order, for codec ``"h264"`` or ``"jpeg"``."""
+    order, for codec ``"h264"`` (a baseline store with a slice index), ``"mp4-clips"`` (any MP4 store, a video one
+    unit) or ``"jpeg"``. ``info``: the MP4 store's ``store_info``, kept in ``static["video"]`` for ``explain()``."""
     from filelock import FileLock
 
     from ..loading import Records
 
     blob, index = cache / f"_clips.{codec}.bin", cache / f"_clips.{codec}.npz"
-    keys = ("T", "h", "w", "transposed", "first", "keyint", "mb_h", "mb_w", "chroma_off", "slice_off") if (
-        codec == "h264") else ("T", "h", "w", "mcu_h", "mcu_w", "sos_end")  # fmt: skip
+    keys = _KEYS[codec]
     if not _current(index, keys):
         with FileLock(f"{index}.lock"):
             if not _current(index, keys):
-                build = _pack_h264 if codec == "h264" else _pack_jpeg
+                build = {"h264": _pack_h264, "mp4-clips": _pack_mp4_clips, "jpeg": _pack_jpeg}[codec]
                 build(store, blob, index)
     a = np.load(index)
     meta = {k: a[k] for k in keys}
+    video = {"video": info} if info is not None else {}
+    if codec == "mp4-clips":
+        return Records([str(f) for f in a["files"]], a["fid"], a["pos"], meta, a["sizes"], a["size_off"], video)
     if codec == "h264":
-        static = {"slices": str(slice_records_path(cache))}
+        static = {"slices": str(slice_records_path(cache)), **video}
         return Records([str(f) for f in a["files"]], a["fid"], a["pos"], meta, a["sizes"], a["size_off"], static)
     return Records([str(blob)], np.zeros(len(a["pos"]), np.int64), a["pos"], meta, a["seg"], a["seg_off"], {})
 
@@ -60,6 +72,30 @@ def _save(index: Path, **arrays) -> None:
         os.replace(tmp, index)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _pack_mp4_clips(store: str, blob: Path, index: Path) -> None:
+    import lance
+
+    from ._mp4_store import Mp4Store
+    from .lance_files import blob_files
+
+    s = Mp4Store(store)
+    files = blob_files(store, lance.dataset(store).get_fragments())[0]
+    size = np.asarray(s.loc["size"], np.int64)
+    _save(
+        index,
+        files=np.array(files),
+        fid=np.asarray(s.loc["fid"], np.int64),
+        pos=np.asarray(s.loc["pos"], np.int64),
+        T=s.n.astype(np.int64),
+        h=np.asarray(s.loc["h"], np.int64),
+        w=np.asarray(s.loc["w"], np.int64),
+        transposed=s.transposed,
+        keyint=np.full(len(s), s.keyint, np.int64),
+        sizes=size,
+        size_off=np.arange(len(s) + 1, dtype=np.int64),
+    )
 
 
 def _pack_h264(store: str, blob: Path, index: Path) -> None:
