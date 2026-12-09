@@ -26,22 +26,43 @@ from .plan import prepare_decode
 from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
+_CPU_DECODE_WARM = False  # this process has run the CPU decode path once (see ``PlanBatches._warm_cpu_decode``)
+
+_WINDOW = 4  # [epoch, start, stop, cursor]
+_SHARE = _WINDOW  # then the adaptive CPU-decode share in thousandths (cpu_decode_offload="auto")
+_SLOTS = _SHARE + 1
+
+
 def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
-    """The ``[epoch, start, stop, cursor]`` control tensor (``stop = -1`` for an endless loader).
+    """The ``[epoch, start, stop, cursor, share]`` control tensor (``stop = -1`` for an endless loader).
 
     ``cursor`` is the global count of epoch-permutation samples already consumed (``EpochSampler`` resume); ``start`` and
-    ``stop`` are batch indices counted from it."""
-    ctrl = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
+    ``stop`` are batch indices counted from it. ``share`` is the CPU-decode share, in thousandths, that the main process
+    sets for ``cpu_decode_offload="auto"`` while workers read it for each batch."""
+    ctrl = torch.zeros(_SLOTS, dtype=torch.int64)
+    ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
     return ctrl.share_memory_() if shared else ctrl
 
 
-def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0) -> None:
-    ctrl.copy_(torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64))
+def write_control(
+    ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0, share: float = 0.0
+) -> None:
+    ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
+    set_share(ctrl, share)
 
 
 def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None, int]:
-    epoch, start, stop, cursor = (int(v) for v in ctrl.tolist())
+    epoch, start, stop, cursor = (int(v) for v in ctrl[:_WINDOW].tolist())
     return epoch, start, None if stop < 0 else stop, cursor
+
+
+def set_share(ctrl: torch.Tensor, share: float) -> None:
+    """The main process: the share of batches workers decode on the CPU from now on."""
+    ctrl[_SHARE] = int(round(float(share) * 1000))
+
+
+def read_share(ctrl: torch.Tensor) -> float:
+    return int(ctrl[_SHARE]) / 1000.0
 
 
 def _exit_without_native_teardown() -> None:
@@ -126,7 +147,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
     ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
     ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
     bytes (decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
-    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream.
+    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream, and ``"dual"`` yields either of
+    the last two for each batch, as ``split`` (a :class:`~stable_datasets.loading.decode_split.DecodeSplit`) says.
     """
 
     def __init__(
@@ -145,19 +167,58 @@ class PlanBatches(torch.utils.data.IterableDataset):
         stage="all",
         hybrid=None,
         fused_views=True,
+        split=None,
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
         self.seed, self.ctrl, self.key = seed, ctrl, key
         self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
         self.backend, self.layout, self.stage = backend, layout, stage
-        self.hybrid, self.fused_views = hybrid, fused_views
+        self.hybrid, self.fused_views, self.split = hybrid, fused_views, split
+
+    def _route(self, b, epoch, cursor):
+        """What a worker makes of batch ``b``: the stage, or for ``"dual"`` the one the split picks."""
+        if self.stage != "dual":
+            return self.stage
+        share = read_share(self.ctrl) if self.split.adaptive else None
+        return "hybrid" if self.split.cpu(b, epoch=epoch, cursor=cursor, share=share) else "bytes"
+
+    def _warm_cpu_decode(self, b, epoch, cursor, decode_fast):
+        """Run the CPU decode path once, in this worker, before its first batch.
+
+        A spawned worker has imported and compiled nothing of the CPU canvas decoders (numba kernels, PyAV, scipy
+        behind them) until its first CPU-decoded batch, which then takes about half a second. In a mixed loader that
+        batch lands mid-run, once per worker, and the ordered stream (and the ``"auto"`` pacer, which reads the stall as
+        starvation) waits for it. Decoding this worker's first batch and dropping it moves the cost to start-up."""
+        global _CPU_DECODE_WARM
+        if _CPU_DECODE_WARM:
+            return
+        _CPU_DECODE_WARM = True
+        if self._route(b, epoch, cursor) == "hybrid":
+            return  # this batch decodes on the CPU anyway
+        try:
+            stage_codec_hybrid(
+                self.planner,
+                self.source,
+                self.hybrid,
+                self.batch_size,
+                self.seed,
+                b,
+                self.key,
+                epoch=epoch,
+                cursor=cursor,
+                drop_last=self.drop_last,
+                pad_value=self.pad_value,
+                decode_fast=decode_fast,
+            )
+        except Exception:  # best effort: a batch that really goes to the CPU raises the same error where it is used
+            pass
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
         epoch, start, stop, cursor = _read_control(self.ctrl)
         decode_fast = view_plan = None
-        if self.stage not in ("bytes", "hybrid"):
+        if self.stage not in ("bytes", "hybrid", "dual"):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             view_dev = "jax" if self.backend == "jax" else "cpu"
             decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
@@ -166,17 +227,22 @@ class PlanBatches(torch.utils.data.IterableDataset):
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid
-        hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage == "hybrid" else None
-        bytes_decode = _select_site1_decode(self.planner, "cpu", self.reference) if self.stage == "bytes" else None
+        hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage in ("hybrid", "dual") else None
+        bytes_decode = (
+            _select_site1_decode(self.planner, "cpu", self.reference) if self.stage in ("bytes", "dual") else None
+        )
         bytes_views = None
-        if self.stage == "bytes" and self.fused_views and not self.reference:
+        if self.stage in ("bytes", "dual") and self.fused_views and not self.reference:
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
+        if self.stage == "dual" and info is not None and (stop is None or b < stop):
+            self._warm_cpu_decode(b, epoch, cursor, hybrid_decode)
         lookahead = _Lookahead(self, epoch, cursor, nw, stop)
         while stop is None or b < stop:
             plan = lookahead.plan(b)
-            if self.stage == "hybrid":
-                yield _handoff(
+            kind = self._route(b, epoch, cursor)
+            if kind == "hybrid":
+                staged = _handoff(
                     stage_codec_hybrid(
                         self.planner,
                         self.source,
@@ -193,7 +259,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         plan=plan,
                     )
                 )
-            elif self.stage == "bytes":
+            elif kind == "bytes":
                 volume = getattr(self.planner.codec, "name", None) == "volume-chunks"
                 held = None
                 if volume:
@@ -233,7 +299,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         views=prepare_site2(plan, self.planner, prepared, bytes_views),
                     )
                 check_worker_stage_cpu(staged, stage="fetch")
-                yield _handoff(staged)
+                staged = _handoff(staged)
             else:
                 batch = build_batch(
                     self.planner,
@@ -255,12 +321,13 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     fused_views=self.fused_views,
                     plan=plan,
                 )
-                if self.stage == "ready":
+                if kind == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
                     check_worker_stage_cpu(staged, stage="codec batch")
-                    yield _handoff(staged)
+                    staged = _handoff(staged)
                 else:
-                    yield _for_worker_ipc(batch, self.backend)
+                    staged = _for_worker_ipc(batch, self.backend)
+            yield staged
             b += nw
 
 
