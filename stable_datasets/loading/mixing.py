@@ -21,7 +21,7 @@ call for callables such as ``functools.partial(pack_loader, ds, "image", remote=
     each batch comes whole from one source, in a smooth weighted schedule (sources whose batches differ in shape or
     modality never meet in one tensor).
 
-In the first two modes each child loader runs its own compiled pipeline (GPU ``FAST`` decode and views included) on its
+In the first two modes each child loader runs its own compiled pipeline (fused GPU decode and views included) on its
 sub-batch, unchanged, and the mixer slices and concatenates the finished batches on the target device.
 
 **Epochs and quotas.** ``epoch_size`` rows (all ranks together) form an epoch; the source quotas are
@@ -460,7 +460,6 @@ class MixedLoader:
         self.probabilities = np.array([mixer.probabilities[n] for n in self.names], dtype=np.float64)
         self.epoch = 0
         self.last_counts: np.ndarray | None = None
-        self.last_source: str | None = None
         self.cat_s = 0.0
         self.steps_run = 0
 
@@ -473,7 +472,7 @@ class MixedLoader:
         self.children: list[_Child] = []
         for i, name in enumerate(self.names):
             options = {**shared, **dict(extra.get(name, {}))}
-            self.children.append(self._build_child(i, name, mixer.datasets[name], options, per_source_tf[name]))
+            self.children.append(self._build_child(name, mixer.datasets[name], options, per_source_tf[name]))
 
         self.epoch_size = self._resolve_epoch_size(epoch_size)
         self.quotas = _apportion(self.epoch_size, self.probabilities)
@@ -504,7 +503,7 @@ class MixedLoader:
         share = self.mixer.probabilities[name]
         return min(self.batch_size, max(math.ceil(self.batch_size * share), _MIN_CHILD_BATCH))
 
-    def _build_child(self, index: int, name: str, source: Any, options: dict[str, Any], transforms: Any) -> _Child:
+    def _build_child(self, name: str, source: Any, options: dict[str, Any], transforms: Any) -> _Child:
         reserved = [k for k in _RESERVED_KWARGS if k in options]
         if reserved:
             raise ValueError(f"loader options {reserved} of source {name!r} are set by the mixer")
@@ -564,11 +563,6 @@ class MixedLoader:
         return int(sum(sizes.values()))  # type: ignore[arg-type]
 
     # ---- the schedule -------------------------------------------------------------------------------------------
-
-    @property
-    def rows_per_step(self) -> int:
-        """Rows per step over all ranks."""
-        return self.batch_size * self.world_size
 
     def _fresh(self) -> _Position:
         zeros = np.zeros(len(self.names), dtype=np.int64)
@@ -909,7 +903,6 @@ class MixedLoader:
                 pos.consumed += counts * self.world_size
                 pos.step += 1
                 self.last_counts = counts
-                self.last_source = self.names[int(np.argmax(counts))] if self.batching == "per_source" else None
                 self.steps_run += 1
                 yield batch
         finally:

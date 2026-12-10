@@ -8,7 +8,7 @@
     )
 
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each
-:class:`~stable_datasets.features.Volume` column stored as a chunk grid: volumes are resampled to ``spacing``, cast to
+:class:`~stable_datasets.core.features.Volume` column stored as a chunk grid: volumes are resampled to ``spacing``, cast to
 ``dtype``, cut into ``chunk``-voxel cubes and compressed with zstd or lz4, and label volumes record foreground voxel
 coordinates. ``loader`` reads the store through the planner (``Planner`` + ``VolumeChunks``), so a crop reads and
 decompresses only the chunks it touches, and ``Foreground`` oversamples foreground-centred crops.
@@ -64,7 +64,7 @@ class VolumeStorage(RowStorage):
 
     @classmethod
     def from_features(cls, features):
-        from ..features.volume import Volume
+        from ..core.features.volume import Volume
 
         return cls() if any(isinstance(f, Volume) for f in features.values()) else None
 
@@ -84,8 +84,8 @@ class VolumeStorage(RowStorage):
         }
 
     def apply(self, features):
-        from ..features.volume import Volume
-        from ..schema import Features
+        from ..core.features.volume import Volume
+        from ..core.schema import Features
 
         settings = {k: v for k, v in self.__dict__.items() if v is not None}
 
@@ -135,13 +135,12 @@ class VolumeStorage(RowStorage):
         shuffle_options: dict | None = None,
         columns=None,
         label: str | None = "label",
-        gpu_decode: bool = False,
         **kwargs,
     ):
         """A :class:`~stable_datasets.loading.PlanLoader` over the Volume ``columns`` (default: all of them, aligned:
         one shape and chunk grid per row) through the planner, so a crop decodes only the chunks it touches and the
-        ``vol3d.chunk_crop_norm`` ``FAST`` path applies. Batches hold one tensor ``(B, C, D, H, W)`` per column
-        (``C`` is 1 for ``channels=None``), ``label`` (the dataset's ``label`` column, if numeric) and ``record``.
+        the fused ``vol3d.chunk_crop_norm`` view path applies. Batches hold one tensor ``(B, C, D, H, W)`` per column
+        (``C`` is 1 for ``channels=None``), ``label`` (the dataset's ``label`` column, if numeric) and ``sample_idx``.
 
         ``sampler=Foreground(classes, p)`` oversamples crops centred on a foreground voxel of a label volume; then
         ``batch["label"]`` is the class a crop was centred on (-1: a random crop). ``transforms``: a pipeline of
@@ -150,17 +149,15 @@ class VolumeStorage(RowStorage):
         launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it is installed (else the workers
         decode on the CPU). That holds for ``workers=0`` with raw or zstd volumes, but with ``workers > 0`` only when a
         column is compressed: all-raw volumes stay on the CPU workers' native gather, which ships just the crop or the
-        kept cubelets instead of whole chunks. ``gpu_decode=True`` is no longer needed for that; it only
-        makes a ``workers=0`` loader that still decodes in the main process use ``nvcomp`` there. The rest are
-        :class:`PlanLoader` arguments."""
+        kept cubelets instead of whole chunks. The rest are :class:`PlanLoader` arguments."""
         from ..codecs.volume import VolumeChunks
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
         from ..loading.locality import layout_from_records, source_bytes
-        from ..sources import open_source
         from ..transforms.compiler import CompiledPipeline
         from ..transforms.random import fold_random_apply
         from ..transforms.sources import resolve_sources
+        from .sources import open_source
 
         features = dataset.features
         available = volume_columns(features)
@@ -168,7 +165,6 @@ class VolumeStorage(RowStorage):
         bad = [c for c in columns if c not in available]
         if bad or not columns:
             raise ValueError(f"VolumeStorage.loader needs Volume columns; {bad or 'none given'} are not: {available}")
-        gpu_decode = bool(gpu_decode) and not kwargs.get("workers", 0)
         records = _packed_records(dataset, columns)
         record = np.arange(len(records)) if dataset._indices is None else dataset._indices
         chain = dataset._transform if transforms is None else transforms
@@ -201,7 +197,7 @@ class VolumeStorage(RowStorage):
             dataset_bytes=lambda: source_bytes(source),
             **options,
         )
-        planner = Planner(VolumeChunks(columns, gpu=gpu_decode), records, chain, index=index, sampler=resolved)
+        planner = Planner(VolumeChunks(columns), records, chain, index=index, sampler=resolved)
         return PlanLoader(
             planner,
             source,
@@ -215,7 +211,7 @@ class VolumeStorage(RowStorage):
 
 
 def volume_columns(features) -> tuple[str, ...]:
-    from ..features.volume import Volume
+    from ..core.features.volume import Volume
 
     return tuple(name for name, f in features.items() if isinstance(f, Volume))
 

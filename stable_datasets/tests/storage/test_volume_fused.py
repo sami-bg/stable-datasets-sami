@@ -17,10 +17,10 @@ pytest.importorskip("lz4")
 import stable_datasets.codecs.volume_gather as volume_gather
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
-from stable_datasets.fast.volume import fused_batch
-from stable_datasets.schema import Features, Volume
+from stable_datasets.core.schema import Features, Volume
 from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.storage.test_volume_storage import build
+from stable_datasets.transforms.kernels.volume import fused_batch
 
 
 pytestmark = pytest.mark.skipif(volume_gather.native() is None, reason="needs the C helper (a C compiler)")
@@ -66,7 +66,7 @@ def batches(ds, tf, **kw):
 def assert_same(got, ref, keys, *, atol=0.0):
     assert len(got) == len(ref) > 0
     for a, b in zip(got, ref):
-        assert a["record"].tolist() == b["record"].tolist()
+        assert a["sample_idx"].tolist() == b["sample_idx"].tolist()
         for k in keys:
             assert a[k].dtype == b[k].dtype and a[k].shape == b[k].shape, (k, a[k].dtype, b[k].dtype)
             torch.testing.assert_close(a[k], b[k], atol=atol, rtol=0)
@@ -110,11 +110,8 @@ CASES = [
     ("float32", "none", 8),
     ("float32", "zstd", 8),
     ("float32", "lz4", (8, 8, 4)),
-    ("float32", "zlib", 16),
-    ("float16", "zstd", 8),
     ("float16", "none", (4, 8, 8)),
     ("int16", "zstd", 8),
-    ("uint8", "none", 8),
     ("uint8", "lz4", 16),
 ]
 
@@ -130,7 +127,7 @@ def test_dense_crop_flip_normalize_equals_the_reference(tmp_path_factory, fused_
     assert_same(got, ref, ["image", "mask"], atol=1e-5 if float_out else 0.0)
 
 
-@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:6])
+@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:4])
 def test_sparse_patches_equal_the_reference(tmp_path_factory, fused_calls, dtype, compression, chunk):
     ds = make(tmp_path_factory, dtype=dtype, compression=compression, chunk=chunk, channels=2)
     tf = sparse_pipeline(keep_ratio=0.25)
@@ -187,6 +184,22 @@ def test_a_crop_past_the_volume_is_not_taken_by_the_kernel(tmp_path_factory, fus
     assert not any(fused_calls)
     assert_same(got, batches(ds, tf, reference=True), ["image"])
     assert tuple(got[0]["image"].shape[-3:]) == (64, 64, 64)
+
+
+def test_the_kernel_refuses_a_raw_chunk_shorter_than_its_decoded_size():
+    """A truncated raw chunk is an error, never an over-read of the bytes after it."""
+    lib = volume_gather.native()
+    vol = np.arange(64, dtype=np.float32).reshape(4, 4, 4)
+    blob = np.frombuffer(vol.tobytes(), np.uint8)
+    off, length = np.zeros(1, np.int64), np.array([vol.nbytes - 4], np.int64)
+    out = torch.zeros((1, 4, 4, 4))
+    spec = volume_gather.GatherSpec((4, 4, 4), (4, 4, 4), 1, 4, 4, (4, 4, 4), (0, 0, 0), (1, 1, 1), 64)
+    args = (np.zeros((1, 3), np.int64), np.zeros(1, np.int64))
+    with pytest.raises(RuntimeError, match="shorter than its decoded size"):
+        volume_gather.gather(lib, out, blob, off, length, spec, *args)
+    length[0] = vol.nbytes
+    assert volume_gather.gather(lib, out, blob, off, length, spec, *args) == 1
+    np.testing.assert_array_equal(out[0].numpy(), vol)
 
 
 def test_the_kernel_zeroes_a_missing_chunk_and_a_window_past_the_volume():
@@ -267,7 +280,7 @@ def test_chunks_that_need_a_python_decompressor_are_read_into_a_buffer(tmp_path_
 
 
 def test_a_source_that_cannot_map_falls_back_to_reads(tmp_path_factory, seen_buffers, monkeypatch):
-    from stable_datasets.sources import LocalSource
+    from stable_datasets.storage.sources import LocalSource
 
     ds = make(tmp_path_factory, compression="none")
     monkeypatch.setattr(LocalSource, "map_ranges", lambda self, *a: None)

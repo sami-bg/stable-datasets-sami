@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from ..codecs.base import Units
-from ..sources.ranges import Coalesced, coalesce
+from ..storage.sources.ranges import Coalesced, coalesce
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regions
 from ..transforms.compiler import CompiledPipeline
 from ..transforms.node import Combinator
@@ -68,18 +68,38 @@ def _find_tubelet(chain: Any, params: Any):
     if isinstance(chain, CompiledPipeline):
         return _find_tubelet(chain.transform, params)
     if isinstance(chain, PatchMask):
-        return (chain, params) if chain.is_tubelet else None
+        return (chain, params) if chain.is_tubelet and chain.overwrites else None
     if isinstance(chain, Compose):
         for op, p in zip(chain.ops, params):
-            if isinstance(op, PatchMask) and op.is_tubelet:
+            if isinstance(op, PatchMask) and op.is_tubelet and op.overwrites:
                 return op, p
     return None
 
 
-def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet, stride: int) -> Regions:
+def _frame_positions(chain: Any, frames: int) -> np.ndarray | None:
+    """The positions inside a clip window of ``frames`` frames the chain's ``UniformTemporalSubsample`` keeps, when it
+    can be pushed into decode (see :func:`~stable_datasets.transforms.ops.temporal.pushdown_site`), else None.
+
+    A clip shorter than ``num_frames`` repeats frames, so every frame of the window is needed anyway: no pushdown."""
+    from ..transforms.ops.temporal import UniformTemporalSubsample, pushdown_site
+
+    node = chain.transform if isinstance(chain, CompiledPipeline) else chain
+    if isinstance(node, UniformTemporalSubsample):
+        ops = (node,)
+    elif isinstance(node, Compose):
+        ops = node.ops
+    else:
+        return None
+    site, _ = pushdown_site(ops)
+    if site is None or ops[site].num_frames > frames:
+        return None
+    return ops[site].indices(frames)
+
+
+def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet) -> Regions:
     """Spatial ``Regions`` of each clip as (frame, y, x) ``Regions`` of its video: the boxes on every frame of the
     clip, or, when ``spatial`` is exactly the footprints of a tubelet ``PatchMask``'s kept tubelets, each footprint
-    only on the frames of its tubelet."""
+    only on the frames of its tubelet. A clip of consecutive frames is one box per footprint spanning them all."""
     n, frames = clip.shape
     counts = spatial.counts()
     box, sid = spatial.boxes, spatial.sample_ids()
@@ -90,7 +110,7 @@ def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet, stride: int) -> Regi
         rep = np.repeat(np.arange(len(box)), tt)
         f = clip[sid[rep], at]
         out_counts = counts * tt
-    elif stride == 1 and len(box):
+    elif len(box) and bool(np.all(np.diff(clip, axis=1) == 1)):
         lo, hi = clip[sid, 0], clip[sid, -1] + 1
         b = np.stack([lo, box[:, 0], box[:, 1], hi, box[:, 2], box[:, 3]], 1)
         return Regions(b, spatial.offsets, kind="union")
@@ -404,6 +424,10 @@ class Planner:
         base_shapes = base[:, nd + lead :] - base[:, lead:nd]
         params = _chain_draw(self.chain, rng if draw_rngs is None else draw_rngs, base_shapes)
         clip = None if not lead else self.windows.frame_ids(base[:, 0])
+        if lead and not full_decode:
+            keep = _frame_positions(self.chain, clip.shape[1])
+            if keep is not None:
+                clip = clip[:, keep]
         tubelet = self._tubelet(params, clip.shape[1]) if lead and not full_decode else None
         if full_decode:
             local_regions = Regions.full(base_shapes)
@@ -427,7 +451,7 @@ class Planner:
                     local_regions = Regions(b, local_regions.offsets, kind=local_regions.kind).clip(base_shapes)
         record_regions = local_regions.translate(base[:, lead:nd]).clip(full[:, lead:])
         if lead:
-            record_regions = _lift_clip(record_regions, clip, tubelet, self.windows.stride)
+            record_regions = _lift_clip(record_regions, clip, tubelet)
         boxes = record_regions.bounding_boxes(full)
         units = codec.cover(rec.meta, record, record_regions)
         ustart, usize = codec.unit_ranges(rec.meta, rec.ragged, rec.ragged_off, record, units)
@@ -439,6 +463,9 @@ class Planner:
         size = np.concatenate([hsize, usize]).astype(np.int64)
         fid = rec.fid[record][piece_sample]
         offset = rec.pos[record][piece_sample] + start
+        relocate = getattr(codec, "relocate", None)
+        if relocate is not None:
+            fid, offset = relocate(rec, record, piece_sample, piece_unit, start, fid, offset)
         label = None if self.index.label is None else np.asarray(self.index.label)[rows]
         return Plan(
             rows,
@@ -573,7 +600,7 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
 
 
 def prepare_decode(plan: Plan, planner: Planner, buf: np.ndarray, piece_start: np.ndarray, decode_fast: Any) -> Any:
-    """The CPU half of a Site-1 decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
+    """The CPU half of a decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
     entry = None if decode_fast is None else decode_fast.entry
     if entry is None or entry.prepare is None:
         return None
@@ -590,7 +617,7 @@ def decode_plan_canvas(
     device: str = "cpu",
     prepared: Any = None,
 ) -> tuple[Any | None, list | None, Any, np.ndarray, np.ndarray]:
-    """Decode ``plan`` preserving a Site-1 ``DecodedCanvas`` when matched (avoiding per-sample slicing for Site-2).
+    """Decode ``plan`` preserving a decode-stage ``DecodedCanvas`` when matched (avoiding per-sample slicing in the view stage).
 
     ``prepared`` is :func:`prepare_decode`'s result when a worker already ran it (then ``plan`` may be ``Plan.slim()``).
 
@@ -623,32 +650,12 @@ def decode_plan_canvas(
     return None, decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
 
 
-def decode_plan_batch(
-    plan: Plan,
-    planner: Planner,
-    buf: np.ndarray,
-    piece_start: np.ndarray,
-    *,
-    decode_fast: Any = None,
-    device: str = "cpu",
-) -> tuple[list, Any, np.ndarray, np.ndarray]:
-    """Decode all samples in ``plan`` via the selected Site-1 ``FAST`` entry or CPU reference fallback.
-
-    Returns ``(decoded_tensors, effective_params, effective_origins, dct_scales)``.
-    """
-    canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
+def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
+    """Execute a plan: read, decode via decode-stage ``FAST`` (when provided) or reference, and apply the chain."""
+    buf, piece_start = fetch(plan, source)
+    canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
     )
     if canvas is not None:
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-    assert decoded is not None
-    return decoded, eff_params, eff_origin, dct_scales
-
-
-def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
-    """Execute a plan: read, decode via Site-1 ``FAST`` (when provided) or reference, and apply the chain."""
-    buf, piece_start = fetch(plan, source)
-    decoded, eff_params, eff_origin, _ = decode_plan_batch(
-        plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
-    )
     return [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]

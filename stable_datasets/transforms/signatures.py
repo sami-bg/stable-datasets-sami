@@ -1,4 +1,4 @@
-"""Static op-type signatures for the non-image Site-2 fast paths (``vol3d``, ``audio``, ``ts1d``, ``text``).
+"""Static op-type signatures for the non-image view-stage fast paths (``vol3d``, ``audio``, ``ts1d``, ``text``).
 
 One matcher shared by every backend: it inspects a linear branch of real op instances (``isinstance``, never names)
 and returns the ``(codec, signature)`` pair the ``FAST`` registry is keyed on, or ``None`` when the branch has no
@@ -13,7 +13,7 @@ from typing import Any
 from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .ops import CenterCrop, Flip, Normalize, Op, PatchMask, PercentileScaler, RandomCrop, ZScoreScaler
 from .ops.callables import _UnmarkedCallable
-from .text import SpanMask, TokenMask, TokenWindow, TruncatePad1D
+from .text import SpanMask, TokenMask, TokenWindow
 from .timeseries import (
     ChannelMask,
     GaussianNoise,
@@ -32,7 +32,7 @@ _SPEC = (TimeMask, FreqMask, *_SCALE)
 _RAW_WAVE = (*_WINDOW, *_WAVE, *_SCALE)
 _TS1D = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, TimeMask, PatchMask, *_SCALE)
 _TS1D_CORE = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, PatchMask)
-_TEXT = (TokenWindow, TruncatePad1D, TokenMask, SpanMask)
+_TEXT = (TokenWindow, TokenMask, SpanMask)
 _VOL3D = (RandomCrop, CenterCrop, Flip, Normalize, ZScoreScaler, PercentileScaler)
 
 
@@ -41,7 +41,7 @@ def _all(ops: Sequence[Op], types: tuple[type, ...]) -> bool:
 
 
 def _is_patch_mask(op: Any, dims: int) -> bool:
-    return isinstance(op, PatchMask) and op.ndim == dims and not op.is_tubelet
+    return isinstance(op, PatchMask) and op.ndim == dims and not op.is_tubelet and op.overwrites
 
 
 def _vol3d(ops: Sequence[Op]) -> str | None:
@@ -111,7 +111,7 @@ def _ts1d(ops: Sequence[Op]) -> bool:
     if not (_all(ops, _TS1D) and any(isinstance(op, _TS1D_CORE) for op in ops)):
         return False
     tokenizers = [i for i, op in enumerate(ops) if isinstance(op, PatchMask)]
-    if any(op.ndim != 1 or op.is_tubelet for op in ops if isinstance(op, PatchMask)):
+    if any(op.ndim != 1 or op.is_tubelet or not op.overwrites for op in ops if isinstance(op, PatchMask)):
         return False
     return not tokenizers or tokenizers == [len(ops) - 1]
 
@@ -137,6 +137,8 @@ def match_ops_signature(ops: Sequence[Any]) -> tuple[str, tuple[str, ...]] | Non
     """
     ops, _ = split_trailing_callables(ops)
     if not ops or not all(isinstance(op, Op) for op in ops):
+        return None
+    if any(isinstance(op, GaussianNoise) and not op.fusable_1d for op in ops):
         return None
     vol = _vol3d(ops)
     if vol == "sparse":

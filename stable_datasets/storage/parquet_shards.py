@@ -19,30 +19,9 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..features import ClassLabel, Image, Sequence, Value
-from ..schema import Features, infer_feature
-from ..sources.shards import RangeFile, ShardFile
-
-
-def write_parquet_shard(
-    path: str,
-    columns: dict[str, list],
-    *,
-    image_columns: tuple[str, ...] = (),
-    row_group_size: int = 1000,
-    compression: str = "snappy",
-) -> None:
-    """Write one Parquet shard the way HuggingFace ``datasets`` does: ``columns`` maps names to equal-length lists of
-    Python values, ``image_columns`` name the ones holding encoded image bytes (stored as ``{bytes, path}`` structs, which
-    :func:`infer_features` reads back as ``Image``). For making small shards in examples, docs and tests."""
-    image = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
-    arrays = {
-        name: pa.array([{"bytes": v, "path": None} for v in values], type=image)
-        if name in image_columns
-        else pa.array(values)
-        for name, values in columns.items()
-    }
-    pq.write_table(pa.table(arrays), path, row_group_size=int(row_group_size), compression=compression)
+from ..core.features import ClassLabel, Image, Sequence, Value
+from ..core.schema import Features, infer_feature
+from .sources.shards import RangeFile, ShardFile
 
 
 @dataclass(frozen=True)
@@ -90,10 +69,6 @@ def open_file(shard: ShardFile, info: ParquetInfo) -> pq.ParquetFile:
 
 def read_row_group(pf: pq.ParquetFile, index: int, columns: list[str] | None) -> pa.Table:
     return pf.read_row_group(index, columns=columns, use_threads=False)
-
-
-def table_bytes(table: pa.Table) -> int:
-    return int(table.nbytes)
 
 
 def _unwrap(value):

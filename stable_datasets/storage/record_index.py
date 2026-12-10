@@ -36,6 +36,7 @@ import uuid
 from collections.abc import Callable, Mapping
 
 import numpy as np
+from loguru import logger as logging
 
 
 VERSION = 2
@@ -58,10 +59,9 @@ def index_base(nbytes: int) -> str:
     if shm is not None and nbytes <= 0.5 * min(shm, memory_available()):
         return SHM_BASE
     if shm is not None:
-        print(
+        logging.warning(
             f"INDEX {gb(nbytes)} would take over half of the free shared memory ({gb(shm)}) or memory "
-            f"({gb(memory_available())}): building it on disk under {DISK_BASE}",
-            flush=True,
+            f"({gb(memory_available())}): building it on disk under {DISK_BASE}"
         )
     return DISK_BASE
 
@@ -175,11 +175,11 @@ class RecordIndex:
         files as ``dest/<name>`` and the index under ``dest/_index/``, its ``meta.json`` last, so a reader that finds
         it finds everything. ``names`` are the objects' names (default: the files' base names); ``data=False``
         uploads the index only (the files are already there under ``names``). Returns
-        :class:`~stable_datasets.sources.Staged`; ``options`` are :func:`~stable_datasets.sources.stage_files`'.
+        :class:`~stable_datasets.storage.sources.Staged`; ``options`` are :func:`~stable_datasets.storage.sources.stage_files`'.
 
         Read it back with :meth:`open_remote`; the files' ``fid`` column keeps indexing ``files``.
         """
-        from ..sources.stage import stage_files
+        from .sources.stage import stage_files
 
         names = [os.path.basename(f) for f in self.files] if names is None else list(names)
         if len(names) != len(self.files) or len(set(names)) != len(names):
@@ -204,7 +204,7 @@ class RecordIndex:
         process fetches it, the others wait and map it) with ``files`` rewritten to the staged objects' locations
         (``dest/<name>``), ready for ``ObjectSource(index.files, store=...)`` or ``open_source``. Re-staging the
         dataset makes a new index; the old one is removed."""
-        from ..sources.stage import fetch_files, head_sizes
+        from .sources.stage import fetch_files, head_sizes
 
         with tempfile.TemporaryDirectory() as tmp:
             fetch_files(dest, [f"{REMOTE_INDEX}/meta.json"], tmp, store=store, storage_options=storage_options)
@@ -286,6 +286,15 @@ def _add_fields(root: str, **fields) -> None:
 
 def remove_stale(owner: str, keep: str) -> None:
     """Remove the node's other indexes of ``owner`` (older versions of it), which would otherwise fill /dev/shm."""
+    _remove(lambda o: o == owner, keep)
+
+
+def remove_owned(prefix: str) -> None:
+    """Remove every index of the node whose owner starts with ``prefix`` (e.g. a store's directory)."""
+    _remove(lambda o: isinstance(o, str) and o.startswith(prefix), "")
+
+
+def _remove(owned: Callable[[object], bool], keep: str) -> None:
     import glob
 
     for b in {env_base(), SHM_BASE, DISK_BASE} - {None}:
@@ -293,7 +302,7 @@ def remove_stale(owner: str, keep: str) -> None:
             root = os.path.dirname(meta)
             try:
                 with open(meta) as f:
-                    same = json.load(f).get("owner") == owner
+                    same = owned(json.load(f).get("owner"))
             except (OSError, ValueError):
                 continue
             if same and os.path.abspath(root) != os.path.abspath(keep):

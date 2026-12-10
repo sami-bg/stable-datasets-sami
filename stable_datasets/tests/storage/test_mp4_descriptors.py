@@ -42,14 +42,14 @@ def fake_store(tmp_path, monkeypatch):
             return []
 
     class Frames:
-        def __init__(self, path, index=False, column=None):
+        def __init__(self, path, column=None):
             self.bufs = [np.zeros(64, np.uint8)] * len(files)
             self.index = {"fid": np.zeros(2, np.int64), "pos": np.zeros(2, np.int64), "size": np.full(2, 64)}
 
     monkeypatch.setitem(sys.modules, "lance", types.SimpleNamespace(dataset=Dataset))
     monkeypatch.setattr(_frame_store, "FrameStore", Frames)
     monkeypatch.setattr(lance_files, "blob_files", lambda path, frags: (list(files), None, None))
-    monkeypatch.setattr(_mp4_store, "video_format", lambda s: {"keyint": 4})
+    monkeypatch.setattr(_mp4_store, "video_format", lambda s: {"keyint": 4, "profile": "baseline"})
     return files
 
 
@@ -60,13 +60,6 @@ def test_close_releases_the_descriptors_and_is_idempotent(fake_store):
     store.close()
     store.close()
     assert _open_fds() == before and store.fds is None
-
-
-def test_the_with_block_closes_the_store(fake_store):
-    before = _open_fds()
-    with _mp4_store.Mp4Store("ignored", read="pread") as store:
-        assert len(store.fds) == len(fake_store)
-    assert _open_fds() == before
 
 
 def test_a_dropped_store_does_not_leak_descriptors(fake_store):

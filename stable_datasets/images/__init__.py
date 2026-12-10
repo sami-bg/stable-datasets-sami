@@ -18,6 +18,7 @@ from .cars3d import Cars3D
 from .cars196 import Cars196
 from .cassava import Cassava
 from .cct20 import CCT20
+from .chars74k import Chars74K
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
 from .cifar10_2 import CIFAR10_2
@@ -41,8 +42,6 @@ from .dsprites_noise import DSpritesNoise
 from .dsprites_scream import DSpritesScream
 from .dtd import DTD
 from .e_mnist import EMNIST
-
-# from .celeb_a import CelebA
 from .eth80 import ETH80
 from .eurosat import EuroSAT
 from .face_pointing import FacePointing
@@ -81,11 +80,10 @@ from .lc25000 import LC25000
 from .linnaeus5 import Linnaeus5
 from .malaria import Malaria
 from .med_mnist import MedMNIST
+from .mnist import MNIST
 from .mnist_c import MNISTC
 from .mnist_m import MNISTM
 from .not_mnist import NotMNIST
-
-# from .mnist import MNIST
 from .office_home import OfficeHome
 from .olivetti_faces import OlivettiFaces
 from .omniglot import Omniglot
@@ -98,13 +96,12 @@ from .patternnet import PatternNet
 from .plant_village import PlantVillage
 from .plantdoc import PlantDoc
 from .q_mnist import QMNIST
-
-# from .places365_small import Places365Small
 from .rendered_sst2 import RenderedSST2
 from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8
 from .semeion import Semeion
 from .shapes3d import Shapes3D
+from .sign_language_mnist import SignLanguageMNIST
 from .small_norb import SmallNORB
 from .stanford40 import Stanford40
 from .stanford_dogs import StanfordDogs
@@ -137,6 +134,7 @@ __all__ = [
     "Cars3D",
     "Cassava",
     "CCT20",
+    "Chars74K",
     "CIFAR10",
     "CIFAR10_1",
     "CIFAR10_2",
@@ -199,6 +197,7 @@ __all__ = [
     "Linnaeus5",
     "Malaria",
     "MedMNIST",
+    "MNIST",
     "MNISTM",
     "MNISTC",
     "NotMNIST",
@@ -219,6 +218,7 @@ __all__ = [
     "Scene8",
     "Semeion",
     "Shapes3D",
+    "SignLanguageMNIST",
     "SmallNORB",
     "Stanford40",
     "STL10",

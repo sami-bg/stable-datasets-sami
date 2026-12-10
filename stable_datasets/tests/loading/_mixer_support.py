@@ -11,9 +11,9 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
+from stable_datasets.core.schema import Features, Image, Value
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.schema import Features, Image, Value
-from stable_datasets.sources import CachedSource, LocalSource
+from stable_datasets.storage.sources import CachedSource, LocalSource
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
 
@@ -42,12 +42,34 @@ def dataset(key: str):
     return _REGISTRY[key]
 
 
+def equal(a, b) -> bool:
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
+    if isinstance(a, torch.Tensor):
+        return a.dtype == b.dtype and torch.equal(a, b)
+    return a == b
+
+
+def assert_same(got, want):
+    assert len(got) == len(want)
+    for i, (x, y) in enumerate(zip(got, want)):
+        assert equal(x, y), f"batch {i} differs"
+
+
+def take(loader, k):
+    out, it = [], iter(loader)
+    for _ in range(k):
+        out.append(next(it))
+    it.close()
+    return out
+
+
 def view_tf():
     return T.Compose(T.RandomResizedCrop(OUT, scale=(0.3, 1.0)), T.Flip(p=0.5), T.Normalize())
 
 
 class Stream:
-    """A duck-typed batch stream (the shape of an M4.5 shard stream): ``iter()`` starts a pass, ``set_epoch`` reorders it.
+    """A duck-typed batch stream (the shape of a ``stream_shards`` stream): ``iter()`` starts a pass, ``set_epoch`` reorders it.
 
     ``image[:, 0, 0, 0]`` holds each row's id; with ``stateful=True`` it also has ``state_dict`` / ``load_state_dict``
     (after a load, the next ``iter()`` continues the saved pass).

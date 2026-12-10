@@ -31,15 +31,15 @@ Stage a packed dataset once, then train from the bucket:
     )
     print(loader.explain(analyze=True))
 
-``stage_pack`` writes the restart-coded JPEG pack and the ``RecordIndex`` that addresses it; ``pack_loader(remote=...)``
-downloads the (small) index once per node and reads the pack's bytes with ranges. Credentials come from the usual
+``stage_pack`` uploads the store's Lance data files (the restart-coded JPEG bytes) and the ``RecordIndex`` that addresses them; ``pack_loader(remote=...)``
+downloads the (small) index once per node and reads the images' bytes with ranges. Credentials come from the usual
 environment variables or ``storage_options={"aws_region": ..., ...}`` (obstore's config keys); ``client_options``,
 ``retry_config`` and ``credential_provider`` are passed through. Any obstore store works too, in place of a URL:
 
 .. code-block:: python
 
     from obstore.store import S3Store
-    from stable_datasets.sources import ObjectSource
+    from stable_datasets.storage.sources import ObjectSource
 
     source = ObjectSource(index.files, store=S3Store("my-bucket", region="us-east-1"))
 
@@ -112,7 +112,7 @@ retried, sizes verified with a ``HEAD``, and the **commit files last** (``_versi
 
 .. code-block:: python
 
-    from stable_datasets.sources import stage_tree
+    from stable_datasets.storage.sources import stage_tree
 
     print(stage_tree("/data/lance/train.lance", "gs://my-bucket/train.lance"))    # staged 412 object(s), 8120.0 MB to gs://... (183 MB/s)
 

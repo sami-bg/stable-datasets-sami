@@ -73,9 +73,8 @@ ship only the crop or the kept cubelets, while whole raw chunks through worker I
 0.36x (masked) to 0.74x (dense) of that. The CPU workers only read the batch's chunk bytes, straight into shared
 memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
 decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
-Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
-``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. No ``gpu_decode``
-flag is needed. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
+Triton launch per array (``transforms/kernels/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
+``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
 chunks, zstd chunks without ``nvcomp``, a pipeline it does not fuse) keeps the old route: the workers decode on the CPU and
 send finished batches (for a masked pipeline only the kept cubelets) to the stream. A failed ``nvcomp`` call falls back to
 the CPU decompressors with a ``PerformanceWarning`` that names the exception. ``loader.explain()`` shows which route runs.
@@ -96,32 +95,50 @@ chunks its kept cubelets touch, not the whole crop:
         T.RandomCrop((96, 96, 96), source="image"),
         T.Flip(p=0.5, axis=-1, source="image"),
         T.Normalize(mean=0.0, std=400.0, source="image"),
-        T.PatchMask3D(16, keep_ratio=0.25, mask_target="keep"),                           # MAE: random cubelets
-        # T.PatchMask3D(16, num_keep=64, block_size=(2, 2, 2), mask_target="keep"),       # I-JEPA: contiguous blocks
+        T.PatchMask3D(16, keep_ratio=0.25),                                               # MAE: random cubelets
+        # T.PatchMask3D(16, num_keep=64, block_size=(2, 2, 2)),                           # I-JEPA: contiguous blocks
     )
     batch = next(iter(ds.loader(4, transforms=tf)))
     batch["image"]   # (4, S, C * 16 * 16 * 16): kept cubelets in PatchEmbed (c, pd, ph, pw) order
-    batch["keep"]    # (4, S) int64: raster index of each kept cubelet in the (6, 6, 6) patch grid
+    batch["mask_visible"]   # (4, S) int64: raster index of each kept cubelet in the (6, 6, 6) patch grid
 
 ``PatchMask`` is one op for every modality; ``PatchMask1D``, ``PatchMask2D`` and ``PatchMask3D`` are aliases (subclasses
 that only fix ``dims``): ``PatchMask`` on ``Series`` windows, images, video tubelets (``tubelet_size``) and volumes
 differ only in the number of patch axes, which is the length of ``patch_size`` (``PatchMask(16)`` is 2D; ``PatchMask3D(16)``
 is the cube ``(16, 16, 16)``, ``PatchMask3D((8, 16, 16))`` a cuboid). ``keep_ratio`` or ``num_keep`` count patches;
 ``block_size`` (an int or one size per axis, in patches) keeps whole aligned blocks of patches instead of single ones.
+The kept indices are written under ``mask_target``, ``"mask_visible"`` by default (``None`` writes nothing).
 
-Two sites cooperate, and both equal ``reference=True`` exactly:
+Two stages cooperate, and both equal ``reference=True`` exactly:
 
-* **Site 1 (the plan).** The kept cubelets' boxes flow backward through the scalers, flips and the crop into volume
+* **Decode stage (the plan).** The kept cubelets' boxes flow backward through the scalers, flips and the crop into volume
   coordinates, and the codec reads and decompresses only the chunks that intersect at least one of them.
   ``explain(analyze=True)`` shows it as ``decoded_units`` / ``unit_ratio`` and ``byte_ratio``. A cubelet no larger than a
   chunk and aligned to the chunk grid reads exactly one chunk per kept cubelet, and a block mask reads whole blocks of
   chunks; patches much smaller than a chunk skip a chunk only when none of the patches in it is kept, so match
   ``chunk`` to ``patch_size`` (or a block of patches) when masking aggressively. A mask that opens the chain (no crop)
   skips chunks too.
-* **Site 2 (the view).** ``vol3d.sparse_patches`` (torch on CPU or CUDA, ``reference=True`` equal within 1e-5) gathers
+* **View stage.** ``vol3d.sparse_patches`` (torch on CPU or CUDA, ``reference=True`` equal within 1e-5) gathers
   the kept cubelets' voxels directly from the decoded chunks through the flips and crop offset, runs ``Normalize`` and the
   fitted scalers on them, and writes the tokens; dropped patches are never materialized. The ops are any flips, one 3D
   crop, more flips, scalers, then the mask.
+
+Overwrite or keep the source
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The mask above *overwrites* ``image`` (``target`` is its ``source``), which is what lets the loader skip the unkept
+cubelets: it decodes only the kept chunks and logs once, at ``INFO``, that selective decoding is active and replaced
+``image`` with the kept tokens. To keep the whole crop next to the tokens, give the mask a separate ``target``:
+
+.. code-block:: python
+
+    T.PatchMask3D(16, keep_ratio=0.25, target="cubelets")
+    batch["image"]          # (4, C, 96, 96, 96): the dense crop, decoded once through the usual fused view stage
+    batch["cubelets"]       # (4, S, C * 16 * 16 * 16): the same tokens the overwriting mask gives for the same seed
+    batch["mask_visible"]   # (4, S)
+
+Nothing is decoded selectively then (the crop is read in full, once) and the mask gathers its cubelets from the result in
+memory, on CPU and CUDA; the same holds for images, video clips and 1D series. JAX gathers on the reference path.
 
 Aligned arrays share one chunk plan: ``RandomCrop(source=["image", "mask"])`` before ``PatchMask3D(source="image")`` crops
 the mask densely, so the arrays then read the union of both footprints (the whole crop).

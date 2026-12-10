@@ -6,7 +6,7 @@ A CUDA loader splits every batch across two kinds of process so no worker ever c
   GPU (a plain Python / PIL / numpy callable, ``Tokenize``, ...). It hands a :class:`StagedBatch` of CPU tensors to the
   main process through PyTorch's shared-memory IPC (pinned by its ``pin_memory`` thread).
 * **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream`` per loader, reused by every epoch):
-  non-blocking host-to-device copy, Site-1 GPU decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch
+  non-blocking host-to-device copy, GPU decode and view-stage fused views. :func:`prefetch_cuda` runs it one batch
   ahead of the consumer, so GPU decode and views overlap the consumer's compute on the default stream.
 """
 
@@ -46,17 +46,17 @@ def split_cpu_prefix(transform: Any) -> tuple[tuple[Node, ...], tuple[Node, ...]
 
 
 def hoist_window_ops(prefix: tuple[Node, ...], suffix: tuple[Node, ...]) -> tuple[tuple[Node, ...], tuple[Node, ...]]:
-    """Move the 1D windowing ops (``RandomCrop1D``, ``Pad1D``, ``TokenWindow``, ``TruncatePad1D``) that open ``suffix`` into
+    """Move the 1D windowing ops (``RandomCrop1D``, ``Pad1D``, ``TokenWindow``) that open ``suffix`` into
     the CPU prefix.
 
     Ragged series / audio / token columns must be cut to a common length before a fused kernel can stack the batch; the
     per-sample slice is cheap and shrinks the host-to-device copy, so the GPU stage starts from uniform windows.
     """
     from ..transforms.ops import Op
-    from ..transforms.text import TokenWindow, TruncatePad1D
+    from ..transforms.text import TokenWindow
     from ..transforms.timeseries import Pad1D, RandomCrop1D
 
-    window = (RandomCrop1D, Pad1D, TokenWindow, TruncatePad1D)
+    window = (RandomCrop1D, Pad1D, TokenWindow)
     n = 0
     while n < len(suffix) and isinstance(suffix[n], Op) and isinstance(suffix[n], window):
         n += 1
@@ -138,17 +138,17 @@ class StagedBatch:
 
     ``kind``:
       * ``"ready"``: ``batch`` is a finished CPU batch; the CUDA stage only copies it to the device.
-      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn Site-2 parameters and
+      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn view-stage parameters and
         ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
-        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2. When the Site-1 entry has a CPU ``prepare``
+        int64 tensors). The CUDA stage runs GPU decode and the views. When the decode-stage entry has a CPU ``prepare``
         half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
         ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays. ``views`` is the
-        Site-2 half of the same idea: every view's launch arrays packed into one buffer
-        (:func:`stable_datasets.fast.views.prepare_view_launches`), so the main process makes one host-to-device copy
+        view-stage half of the same idea: every view's launch arrays packed into one buffer
+        (:func:`stable_datasets.transforms.kernels.views.prepare_view_launches`), so the main process makes one host-to-device copy
         and no per-view parameter extraction.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
-        prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
+        prefix, ``params`` its geometry and the drawn view-stage parameters. The CUDA stage runs the fused view.
     """
 
     kind: Literal["ready", "view", "codec", "hybrid"]
@@ -293,13 +293,13 @@ class _TorchCuda:
     """The ``torch.cuda`` surface :func:`prefetch_cuda` uses (injectable so stream ordering is testable without a GPU)."""
 
     @staticmethod
-    def Stream(device: Any):  # noqa: N802
+    def Stream(device: Any):
         import torch
 
         return torch.cuda.Stream(device=device)
 
     @staticmethod
-    def Event():  # noqa: N802
+    def Event():
         import torch
 
         return torch.cuda.Event()

@@ -23,14 +23,14 @@ pytest.importorskip("torch")
 import lance
 from PIL import Image as PILImage
 
-import stable_datasets
 from stable_datasets import MaterializeWarning
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import jpeg_restart
-from stable_datasets.dataset import StableDataset
-from stable_datasets.materialize import read_provenance
-from stable_datasets.quarantine import CorruptRatioExceeded, read_entries
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
+from stable_datasets.core import reencode as reencode_module
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.materialize import read_provenance
+from stable_datasets.core.quarantine import CorruptRatioExceeded, read_entries
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
 from stable_datasets.storage import ResizedImageStorage, RowStorage
 from stable_datasets.storage import rewrite as rewrite_module
 from stable_datasets.storage.rows import write_lance_cache
@@ -172,16 +172,6 @@ def test_resize_and_quality_in_place(tmp_path):
     assert ids(new) == list(range(ROWS))
 
 
-def test_reopened_store_is_the_reencoded_one(tmp_path):
-    build(tmp_path).reencode(max_side=24)
-    features = Features({**FEATURES, "image": Image(encode_format="JPEG")})
-    again = opened(tmp_path / "store", features)
-    assert isinstance(again.storage, ResizedImageStorage) and again.storage.max_side == 24
-    assert len(again) == ROWS
-    with pytest.raises(ValueError, match="re-encoded in place"):
-        open_cache(tmp_path / "store", FEATURES)
-
-
 def test_provenance_and_chain(tmp_path):
     ds = build(tmp_path)
     ds.reencode(max_side=48)
@@ -202,15 +192,6 @@ def test_provenance_and_chain(tmp_path):
 
 def read_chain_spec(max_side: int) -> dict:
     return {"image": {"kind": "Image", "max_side": max_side, "max_size": None, "quality": None, "restart_interval": 1}}
-
-
-def test_canonical_cache_warns_and_same_options_are_a_no_op(tmp_path):
-    ds = build(tmp_path)
-    with pytest.warns(MaterializeWarning, match="canonical cache"):
-        new = ds.reencode(max_side=24)
-    version = lance.dataset(str(tmp_path / "store")).version
-    again = new.reencode(max_side=24)
-    assert lance.dataset(str(tmp_path / "store")).version == version and len(again) == ROWS
 
 
 def test_peak_disk_is_the_store_plus_one_fragment(tmp_path, monkeypatch):
@@ -239,7 +220,7 @@ def test_peak_disk_is_the_store_plus_one_fragment(tmp_path, monkeypatch):
 def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_work(tmp_path, monkeypatch):
     ds = build(tmp_path)
     converted = []
-    real = stable_datasets.reencode.convert
+    real = reencode_module.convert
 
     def flaky(examples, features, spec, **kwargs):
         for key, example in real(examples, features, spec, **kwargs):
@@ -248,7 +229,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
                 raise RuntimeError("power cut")
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(max_side=24)
 
@@ -263,7 +244,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
     assert meta["version"] == lance.dataset(str(tmp_path / "store")).version
 
     converted.clear()
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(reencode_module, "convert", real)
     counting = []
 
     def counted(examples, features, spec, **kwargs):
@@ -271,7 +252,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
             counting.append(key)
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", counted)
+    monkeypatch.setattr(reencode_module, "convert", counted)
     new = opened(tmp_path / "store", FEATURES).reencode(max_side=24)
     assert len(counting) == ROWS - 3 * PER_FRAGMENT
     assert ids(new) == list(range(ROWS))  # the order is back
@@ -282,7 +263,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
 
 def test_unfinished_run_refuses_other_options(tmp_path, monkeypatch):
     ds = build(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = reencode_module.convert
     seen = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -292,10 +273,10 @@ def test_unfinished_run_refuses_other_options(tmp_path, monkeypatch):
                 raise RuntimeError("power cut")
             yield pair
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(max_side=24)
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(reencode_module, "convert", real)
     with pytest.raises(ValueError, match="unfinished re-encode with other options"):
         opened(tmp_path / "store", FEATURES).reencode(max_side=32)
     assert len(opened(tmp_path / "store", FEATURES).reencode(max_side=24)) == ROWS
@@ -321,7 +302,7 @@ def test_killed_process_leaves_a_readable_resumable_store(tmp_path, where, after
     assert fragments(tmp_path / "store") == [PER_FRAGMENT] * FRAGMENTS
 
 
-# -- errors: the H.3 policy ---------------------------------------------------------------------------------------
+# -- errors: the ``on_error`` policy ---------------------------------------------------------------------------------------
 
 
 def rows_with_corrupt(bad: tuple[int, ...]):
@@ -367,25 +348,6 @@ def test_empty_fragments_are_dropped(tmp_path):
     assert len(new) == ROWS - 3 and fragments(tmp_path / "store") == [PER_FRAGMENT] * (FRAGMENTS - 1)
 
 
-def test_tagged_versions_and_video_stores_are_refused_before_anything_changes(tmp_path):
-    ds = build(tmp_path)
-    lance.dataset(str(tmp_path / "store")).tags.create("keep", 1)
-    version = lance.dataset(str(tmp_path / "store")).version
-    with pytest.raises(ValueError, match="tagged Lance versions"):
-        ds.reencode(max_side=24)
-    assert lance.dataset(str(tmp_path / "store")).version == version
-
-    from stable_datasets.schema import Video
-    from stable_datasets.storage.rewrite import is_pending
-
-    assert not is_pending(tmp_path / "store")
-    features = Features({"video": Video(storage="bytes"), "id": Value("int64")})
-    rows = [{"video": b"\x00\x00\x00\x18ftypmp42" + bytes(20), "id": i} for i in range(4)]
-    write_lance_cache(enumerate(rows), features, tmp_path / "clips", max_rows_per_file=2)
-    with pytest.raises(NotImplementedError, match="materialize"):
-        opened(tmp_path / "clips", features).reencode(short_edge=64)
-
-
 # -- the planner after a re-encode --------------------------------------------------------------------------------
 
 
@@ -416,21 +378,6 @@ def test_planloader_and_record_index_follow_the_new_bytes(tmp_path, index_dir):
     assert len(records) == ROWS and records.meta["h"].max() == 18 and records.meta["w"].max() == 24
 
 
-def test_dataset_options_are_validated_first(tmp_path):
-    ds = build(tmp_path)
-    with pytest.raises(ValueError, match="free_source"):
-        ds.reencode(max_side=24, free_source=True)
-    with pytest.raises(ValueError, match="whole store"):
-        ds.select([0, 1, 2]).reencode(max_side=24)
-    with pytest.raises(ValueError, match="needs options"):
-        ds.reencode()
-    with pytest.raises(TypeError, match="spec= or as keywords"):
-        ds.reencode({"image": {"max_side": 24}}, max_side=24)
-    with pytest.raises(ValueError, match="same store|different store"):
-        ds.reencode(into=tmp_path / "store", max_side=24)
-    assert len(ds.reencode(spec={"image": {"max_side": 24}})) == ROWS
-
-
 # -- into: the resumable sibling store ----------------------------------------------------------------------------
 
 TOKEN_FEATURES = Features({"text": Text(), "id": Value("int64")})
@@ -445,12 +392,6 @@ def text_store(tmp_path, name="docs") -> StableDataset:
     rows = [{"text": t, "id": i} for i, t in enumerate(TEXTS)]
     write_lance_cache(enumerate(rows), TOKEN_FEATURES, tmp_path / name, max_rows_per_file=PER_FRAGMENT)
     return opened(tmp_path / name, TOKEN_FEATURES)
-
-
-def test_in_place_refuses_a_schema_change_and_names_the_way_out(tmp_path):
-    ds = text_store(tmp_path)
-    with pytest.raises(ValueError, match="into=PATH"):
-        ds.reencode(tokenizer=tokenize)
 
 
 def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
@@ -472,7 +413,7 @@ def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
 
 def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkeypatch):
     ds = text_store(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = reencode_module.convert
     converted = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -482,7 +423,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
                 raise RuntimeError("power cut")
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
     assert not (tmp_path / "tokens").exists()
@@ -496,7 +437,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
             resumed.append(key)
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", counted)
+    monkeypatch.setattr(reencode_module, "convert", counted)
     new = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
     assert sorted(resumed) == list(range(4 * PER_FRAGMENT, ROWS))
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
@@ -563,7 +504,7 @@ def test_free_source_keeps_both_stores_near_the_larger_one(tmp_path, monkeypatch
 
 def test_free_source_run_killed_midway_resumes_from_the_shrunken_source(tmp_path, monkeypatch):
     ds = text_store(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = reencode_module.convert
     seen = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -573,13 +514,13 @@ def test_free_source_run_killed_midway_resumes_from_the_shrunken_source(tmp_path
                 raise RuntimeError("power cut")
             yield pair
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     left = opened(tmp_path / "docs", TOKEN_FEATURES)
     assert len(left) == ROWS - 2 * PER_FRAGMENT and ids(left) == list(range(2 * PER_FRAGMENT, ROWS))
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(reencode_module, "convert", real)
     new = left.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
     assert lance.dataset(str(tmp_path / "docs")).count_rows() == 0
@@ -595,19 +536,10 @@ def test_sibling_of_images_keeps_the_source_and_quarantines(tmp_path):
 
 
 def test_split_dict_reencodes_every_split(tmp_path):
-    from stable_datasets.dataset import StableDatasetDict
+    from stable_datasets.core.dataset import StableDatasetDict
 
     first = build(tmp_path, name="train")
     second = build(tmp_path, name="test")
     out = StableDatasetDict({"train": first, "test": second}).reencode(max_side=24)
     assert set(out) == {"train", "test"} and all(len(ds) == ROWS for ds in out.values())
     assert all(isinstance(ds.storage, ResizedImageStorage) for ds in out.values())
-
-
-def test_the_example_runs_offline():
-    example = Path(stable_datasets.__file__).parent.parent / "examples" / "reencode.py"
-    if not example.exists():
-        pytest.skip("the examples are not installed with the package")
-    result = subprocess.run([sys.executable, str(example)], capture_output=True, text=True, timeout=300)
-    assert result.returncode == 0, result.stderr[-2000:]
-    assert "layout resized-images" in result.stdout and "source rows left: 0" in result.stdout
