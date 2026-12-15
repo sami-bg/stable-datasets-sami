@@ -35,14 +35,13 @@ def _video_features(video):
     [
         (ROWS, "tiny_default_train_7a96377f38dd92f1"),
         (_video_features(Video(storage="frames")), "tiny_default_train_9e6da54a52a5e80d"),
-        # the two MP4 / JPEG keys moved with the presets (VideoStorage gained preset and profile): older stores rebuild
         (
-            _video_features(Video(storage="mp4", settings=VideoStorage(fps=7.5, short_edge=96))),
-            "tiny_default_train_008496a87fb539cf",
+            _video_features(Video(storage="mp4", settings=VideoStorage(fps=7.5, short_edge_px=96))),
+            "tiny_default_train_919ed86c8aab372b",
         ),
         (
             _video_features(Video(storage="jpeg", settings=VideoStorage(codec="jpeg", quality=85))),
-            "tiny_default_train_2f2a60aad68445ce",
+            "tiny_default_train_503b5e8595555dd2",
         ),
     ],
 )
@@ -71,16 +70,16 @@ def test_apply_declares_the_storage_in_the_features():
     assert RowStorage().apply(features) is features
 
 
-def test_loader_needs_a_layout_with_one():
-    from stable_datasets.loading import PlanLoader
+def test_decode_loader_collates_row_datasets():
+    from stable_datasets.loading import DecodeLoader
 
     ds = StableDataset.from_dict({"x": [1.0], "y": [0]}, ROWS)
-    loader = ds.loader(4)
-    assert isinstance(loader, PlanLoader)
+    loader = ds.decode_loader(4)
+    assert isinstance(loader, DecodeLoader)
+    assert list(loader)
 
     ds_custom = ds._derive(storage=JsonRows())
-    with pytest.raises(NotImplementedError, match="JsonRows has no batch loader"):
-        ds_custom.loader(4)
+    assert list(ds_custom.decode_loader(4))
 
 
 @pytest.mark.parametrize(

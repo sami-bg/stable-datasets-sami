@@ -25,7 +25,6 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -47,10 +46,6 @@ from .schema import (
 )
 
 
-if TYPE_CHECKING:
-    from ..loading.engine import PlanLoader
-
-
 # Rows per batched take when a view or a per-row operation reads rows in order.
 _ROW_CHUNK_SIZE = 1024
 
@@ -58,7 +53,7 @@ _ROW_CHUNK_SIZE = 1024
 class StableDataset:
     """A single-split dataset over a storage backend.
 
-    Users interact with rows, columns, and transforms — never with files or
+    Users interact with rows and columns — never with files or
     fragments.  All storage details are delegated to the backend.
 
     Construction:
@@ -324,7 +319,7 @@ class StableDataset:
         This is a **materializing operation** — output is written
         incrementally to a Lance cache,
         so memory usage stays bounded regardless of dataset size.
-        Use ``with_transform`` for lazy per-row transforms during iteration.
+        Use ``with_transform`` for a callable applied to each sample during iteration.
 
         Non-batched: ``fn(row_dict) -> row_dict`` (or ``fn(row_dict, idx)``
         if ``with_indices=True``).
@@ -433,27 +428,31 @@ class StableDataset:
 
     def materialize(
         self,
-        path: Path | str | None = None,
         spec: Mapping | None = None,
         *,
+        inplace: bool = False,
+        path: Path | str | None = None,
+        into: Path | str | None = None,
         storage: Storage | None = None,
+        free_source: bool = False,
         overwrite: bool = False,
         workers: int | None = None,
         on_error: str = "raise",
         max_corrupt_ratio: float | None = None,
         **opts,
     ) -> StableDataset:
-        """A lossy or task-specific copy of this dataset (or its selected rows) stored at ``path``, made once and reused.
+        """A lossy or task-specific copy of this dataset, made once and reused.
 
-        Options are the codec prep's: flat keywords for a dataset with one media column
-        (``ds.materialize(path, max_side=256)``), or one dict per column (``ds.materialize(path, image={...})`` or
-        ``spec={"image": {...}}``). ``path=None`` picks a directory next to this dataset's cache. An existing store
-        at ``path`` is reused when its source and options match, and raises ``ValueError`` when they do not unless
-        ``overwrite=True``. The result is a dataset like any other, and can be materialized again (a warning says when
-        that would upscale or re-encode lossily). See :mod:`stable_datasets.core.materialize`.
+        ``inplace=False`` (the default) writes a new store at ``path`` (None picks a directory next to this dataset's
+        cache). ``inplace=True`` rewrites this dataset's own Lance store one fragment at a time, so the disk never
+        holds two full copies. ``into`` (only with ``inplace=True``) writes a sibling store instead, and
+        ``free_source=True`` deletes each source fragment once it is converted.
 
-        ``storage=ResizedImageStorage(...)`` / ``VideoStorage(...)`` / ``VolumeStorage(...)`` is the same copy spelled as
-        the layout it is written in (its ``spec(features)`` are the options).
+        Options are the codec prep's: flat keywords for one media column (``ds.materialize(max_side=256, path=...)``),
+        or one dict per column (``spec={"image": {...}}``). ``storage=ResizedImageStorage(...)`` /
+        ``VideoStorage(...)`` / ``VolumeStorage(...)`` is the same copy spelled as the layout it is written in.
+        An existing store is reused when its source and options match, and raises ``ValueError`` when they do not
+        unless ``overwrite=True``.
 
         ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be converted (the latter records them in the
         store's ``quarantine.jsonl``; see :meth:`quarantine_report`); ``max_corrupt_ratio`` aborts when too many fail.
@@ -464,9 +463,27 @@ class StableDataset:
             spec = storage.spec(self.features)
         if spec is not None and opts:
             raise TypeError("pass the options as spec= or as keywords, not both")
+        resolved = spec if spec is not None else opts
+        if inplace:
+            if path is not None:
+                raise TypeError("inplace materialize rewrites the current store; pass into= for a sibling, not path=")
+            from .reencode import reencode_dataset
+
+            return reencode_dataset(
+                self,
+                resolved,
+                into=into,
+                free_source=free_source,
+                overwrite=overwrite,
+                workers=workers,
+                on_error=on_error,
+                max_corrupt_ratio=max_corrupt_ratio,
+            )
+        if into is not None or free_source:
+            raise TypeError("into= and free_source= apply to inplace=True")
         return self._materialize(
             path,
-            spec if spec is not None else opts,
+            resolved,
             overwrite=overwrite,
             workers=workers,
             on_error=on_error,
@@ -480,45 +497,6 @@ class StableDataset:
             self,
             path,
             spec,
-            overwrite=overwrite,
-            workers=workers,
-            on_error=on_error,
-            max_corrupt_ratio=max_corrupt_ratio,
-        )
-
-    def reencode(
-        self,
-        spec: Mapping | None = None,
-        *,
-        into: Path | str | None = None,
-        free_source: bool = False,
-        overwrite: bool = False,
-        workers: int | None = None,
-        on_error: str = "raise",
-        max_corrupt_ratio: float | None = None,
-        **opts,
-    ) -> StableDataset:
-        """This dataset's store re-encoded one Lance fragment at a time, so the disk never holds two copies of it.
-
-        Options are those of :meth:`materialize` (``max_side``, ``quality``, ``restart_interval``, ... or one dict per
-        column). By default the store is rewritten **in place**: Lance swaps each fragment for its re-encoded self and
-        deletes the old one (peak disk: the store plus about one fragment; a crash leaves it readable, and calling again
-        with the same options finishes it). That keeps the schema, so a prep that changes it needs ``into=PATH``: a
-        sibling store converted fragment by fragment, resumable; ``free_source=True`` also deletes each source fragment
-        once converted, for a disk too small for both. Returns the re-encoded dataset; this one (and loaders over it)
-        should be opened again. See :mod:`stable_datasets.core.reencode`.
-
-        ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be re-encoded, as in :meth:`materialize`.
-        """
-        from .reencode import reencode_dataset
-
-        if spec is not None and opts:
-            raise TypeError("pass the options as spec= or as keywords, not both")
-        return reencode_dataset(
-            self,
-            spec if spec is not None else opts,
-            into=into,
-            free_source=free_source,
             overwrite=overwrite,
             workers=workers,
             on_error=on_error,
@@ -589,8 +567,7 @@ class StableDataset:
     def with_transform(self, fn: Callable | None) -> StableDataset:
         """Return a view with ``fn`` applied to each whole sample dict after format conversion.
 
-        This is the explicit whole-sample hook: ``fn`` receives and returns the dict of columns. For per-column
-        transforms that translate to fused ops, pass ``transforms=`` to :meth:`loader` instead."""
+        This is the explicit whole-sample hook: ``fn`` receives and returns the dict of columns."""
         return self._derive(_transform=fn)
 
     def set_decode(self, decode: bool) -> StableDataset:
@@ -665,49 +642,28 @@ class StableDataset:
             self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
         )
 
-    def loader(
-        self, batch_size: int, *, materialize: Literal[False, "separate", "in_place"] = False, **kwargs
-    ) -> PlanLoader:
-        """A batch loader over this dataset, from its storage (``stable_datasets.storage``).
+    def decode_loader(
+        self,
+        batch_size: int,
+        *,
+        frames: int | None = None,
+        stride: int = 1,
+        windows=None,
+        columns=None,
+        **kwargs,
+    ):
+        """A decode-only batch loader: sampling, byte fetch and decode, with no augmentation pipeline.
 
-        ``materialize=False`` (the default) never writes anything. ``"separate"`` / ``"in_place"`` first write the layout
-        this loader's pipeline wants, as ``ds.loader(...).materialize(mode)`` does (see :mod:`stable_datasets.core.auto`): a
-        separate dataset (this one is untouched) or this dataset's own store replaced. Destinations, layouts and
-        overrides go through the chained ``.materialize(mode, into=..., storage=..., **overrides)``.
-
-        Pass ``backend="jax"`` (optional ``pip install stable-datasets[jax]``) to receive ``jax.Array`` batches;
-        ``layout`` selects ``"NCHW"`` or ``"NHWC"`` (default ``"NCHW"`` for torch, ``"NHWC"`` for jax).
-
-        Pass ``device="cuda"`` (or ``"cuda:N"`` / ``torch.device``) for CUDA batches: CPU ``workers`` read, format and
-        run whatever cannot run on a GPU (plain Python / PIL / numpy callables), and a dedicated CUDA stream in this
-        process copies each batch (pinned, non-blocking) and runs the fused GPU views one batch ahead of your
-        training step. ``pin_memory``, ``persistent_workers`` and ``prefetch`` (the DataLoader's ``prefetch_factor``)
-        are forwarded; ``loader.explain()`` shows which stage runs where.
-
-        ``cpu_decode_offload`` (JPEG and H.264 stores, CUDA loaders) lets the CPU workers decode some batches while the CUDA
-        stream decodes the rest, without NVIDIA MPS: ``0.0`` (default) decodes on the GPU wherever a GPU decoder matches,
-        a share such as ``0.25`` sends that fixed, deterministic fraction of the batches to the workers (exact resume
-        across worker counts), ``"auto"`` raises the workers' share while the training step dominates and they keep up (adaptive,
-        not reproducible run to run), ``1.0`` decodes everything on the CPU. ``loader.decode_stats()`` counts the
-        batches each device decoded; see ``docs/source/introduction/scaling.rst``.
-
-        ``transforms`` is anything ``stable_datasets.transforms.Compose`` takes: native ops, a ``torchvision``
-        ``Compose`` or bare op, a list, a ``{column: ops}`` mapping, or a callable. Recognized external ops are lowered
-        into native fused ops; any other callable runs per sample on the column value (not the whole sample dict) and
-        emits a ``FusionBreakWarning`` once (``warn_fusion_breaks=False`` silences it; ``loader.explain()`` says why a
-        loader runs per sample). For a hook on the whole sample dict use :meth:`with_transform`.
+        ``frames`` and ``stride`` select a clip window on a video store (or a frame window on a video-frames store).
+        ``windows`` is a :class:`~stable_datasets.loading.sampling.ClipWindows` and replaces those two. ``columns``
+        limits the keys of a row-backed batch. ``device`` is ``"cpu"`` or ``"cuda"``. Layout-specific keywords
+        (``mpp``, ``level``, ``sampler``, ``shuffle``, ...) are forwarded to the storage's decode session.
         """
-        from .auto import DeferredLoader, LoaderPlan, check_flag
+        from ..loading.decode_loader import DecodeLoader
 
-        check_flag(materialize)
-        plan = LoaderPlan(self, batch_size, dict(kwargs))
-        if materialize:
-            return plan.materialize(materialize).build()
-        if not self.is_built:
-            return DeferredLoader(plan)
-        loader = self.storage.loader(self, batch_size, **kwargs)
-        loader._plan = plan
-        return loader
+        return DecodeLoader(
+            self, batch_size, frames=frames, stride=stride, windows=windows, columns=columns, **kwargs
+        )
 
     # -- Internal helpers -----------------------------------------------------
 
@@ -1074,20 +1030,28 @@ def _layout_video_frames(frames: np.ndarray, layout: str) -> np.ndarray:
 class StableDatasetDict(dict):
     """Dict of ``split_name -> StableDataset``."""
 
-    def materialize(self, path: Path | str | None = None, spec: Mapping | None = None, **kwargs) -> StableDatasetDict:
-        """Each split materialized (see :meth:`StableDataset.materialize`), at ``path/<split>`` when ``path`` is given."""
-        return StableDatasetDict(
-            {
-                name: ds.materialize(None if path is None else Path(path) / name, spec, **kwargs)
-                for name, ds in self.items()
-            }
-        )
+    def materialize(
+        self,
+        spec: Mapping | None = None,
+        *,
+        path: Path | str | None = None,
+        into: Path | str | None = None,
+        inplace: bool = False,
+        **kwargs,
+    ) -> StableDatasetDict:
+        """Each split materialized (see :meth:`StableDataset.materialize`).
 
-    def reencode(self, spec: Mapping | None = None, *, into: Path | str | None = None, **kwargs) -> StableDatasetDict:
-        """Each split re-encoded (see :meth:`StableDataset.reencode`), into ``into/<split>`` when ``into`` is given."""
+        A new store is written at ``path/<split>``. An in-place rewrite uses ``into/<split>`` when ``into`` is given.
+        """
         return StableDatasetDict(
             {
-                name: ds.reencode(spec, into=None if into is None else Path(into) / name, **kwargs)
+                name: ds.materialize(
+                    spec,
+                    inplace=inplace,
+                    path=None if path is None else Path(path) / name,
+                    into=None if into is None else Path(into) / name,
+                    **kwargs,
+                )
                 for name, ds in self.items()
             }
         )

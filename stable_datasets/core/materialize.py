@@ -1,13 +1,14 @@
 """Materialize: a task's lossy or task-specific copy of a dataset, made once and reused.
 
     ds = CIFAR10(split="train")                                      # canonical, lossless; downloads once
-    fast = ds.materialize("/scratch/c10-128", max_side=128)          # a materialized copy, at a path of your choice
-    fast = ds.materialize(None, max_side=128)                        # the same, at a path picked next to the cache
-    fast = ds.materialize(None, image={"max_side": 128})             # one dict per media column (several columns)
+    fast = ds.materialize(max_side=128, path="/scratch/c10-128")     # a materialized copy, at a path of your choice
+    fast = ds.materialize(max_side=128)                              # the same, at a path picked next to the cache
+    fast = ds.materialize({"image": {"max_side": 128}})              # one dict per media column (several columns)
+    fast = ds.materialize(max_side=64, inplace=True)                 # rewrite the current store, one fragment at a time
 
 Options are the fields of the codec's prep (``stable_datasets.codecs``): ``max_side`` / ``quality`` for images,
-``sample_rate`` / ``mono`` for audio, ``window`` / ``lowpass`` for 1D series, ``tokenizer`` for text, ``short_edge`` /
-``keyint`` for video. Plain ``load_dataset`` is never changed by any of this.
+``sample_rate`` / ``mono`` for audio, ``window`` / ``lowpass`` for 1D series, ``tokenizer`` for text,
+``short_edge_px`` / ``keyint`` / ``profile`` for video. Plain ``load_dataset`` is never changed by any of this.
 
 A bad item (corrupt bytes, a transient read error) aborts the run unless ``on_error="skip"`` drops it or
 ``on_error="quarantine"`` drops it and records it in the store's ``quarantine.jsonl`` (``max_corrupt_ratio`` stops a run

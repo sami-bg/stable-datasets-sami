@@ -4,7 +4,7 @@
     ...read a batch...
     print(source.stats() - before)      # requests, bytes asked for vs fetched, wasted-byte ratio, requests/s
 
-``PlanLoader.explain(analyze=True)`` prints this difference for any source that has a ``stats()`` method
+A decode that calls ``stats()`` can print this difference for any source that has the method
 (``ObjectSource``; ``CachedSource`` returns a :class:`CacheStats`, which carries its upstream's ``SourceStats``).
 """
 

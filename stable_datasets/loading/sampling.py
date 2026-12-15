@@ -1,7 +1,7 @@
 """What a sample is: rows of a sampling index, drawn by a sampler.
 
 A sampling index row names a record and, optionally, a box of it (a tissue tile of a slide, a patch centred on a
-tumour voxel, a clip window of a video) with a label, a weight and a tissue fraction. Transforms then draw inside that box. An index
+tumour voxel, a clip window of a video) with a label, a weight and a tissue fraction. A later stage draws inside that box. An index
 with no boxes samples whole records.
 """
 
@@ -314,7 +314,7 @@ def _order_mode(shuffle) -> str:
         return "uniform"
     if shuffle == "auto":
         raise ValueError(
-            'shuffle="auto" needs the dataset size and where it is read from: pass it to ds.loader(...) or resolve it '
+            'shuffle="auto" needs the dataset size and where it is read from: pass source= and dataset_bytes= or resolve it '
             "with stable_datasets.loading.locality.resolve_shuffle; an EpochSampler takes True, False, 'uniform' or "
             "'windowed'"
         )
@@ -338,8 +338,8 @@ class EpochSampler(Sampler):
     over ``shards`` (a :class:`~stable_datasets.loading.locality.ShardLayout`: which rows sit together in a Lance fragment,
     a file or a byte range), which keeps each node to about ``1 / nodes`` of the shards and a few shards in flight.
     ``num_streams`` and ``window`` tune it; ``ranks_per_node`` (default ``LOCAL_WORLD_SIZE`` or ``SLURM_NTASKS_PER_NODE``,
-    else 1) says how ranks are grouped into nodes. Every order is one array fixed by its arguments, and ``cursor`` (here and
-    in ``PlanLoader.state_dict()``) is a global position in it: elastic resume across world sizes is the same for all of them.
+    else 1) says how ranks are grouped into nodes. Every order is one array fixed by its arguments, and the resume offset
+    (samples already consumed) is a global position in it: elastic resume across world sizes is the same for all of them.
     """
 
     def __init__(
@@ -394,7 +394,7 @@ class EpochSampler(Sampler):
     @property
     def order_key(self) -> str:
         """What a saved ``samples_consumed`` is a position in, besides ``(seed, epoch)``: the order, and for a windowed
-        order its shards, streams and window (``PlanLoader.state_dict()`` records it and ``load_state_dict`` checks it)."""
+        order its shards, streams and window."""
         if self.order != "windowed":
             return self.order
         return f"windowed:{order_key(self.layout, self.num_streams, self.window)}"

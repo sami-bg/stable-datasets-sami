@@ -15,13 +15,13 @@ A range read is a ``Range:`` GET, so a crop of one image costs the bytes of its 
   ``retries`` times with exponential backoff and jitter; a missing object, a refused credential or a range past the end
   of the object fail at once.
 * **Prefetch.** ``prefetch(fid, offset, size)`` starts the requests of a later read, so network latency overlaps decode.
-  ``PlanLoader`` calls it for the next ``prefetch_batches`` batches of the worker, planned from the same seeds the
+  The decode loader calls it for the next ``prefetch_batches`` batches, planned from the same seeds the
   batches will be drawn with, so the prefetched reads are exactly the ones those batches issue.
 * **Processes.** The source pickles as its arguments and starts its event loop, thread and store handles on first use
   in each process (after ``fork`` as well as ``spawn``), so DataLoader workers each get their own.
 
 ``ObjectSource`` keeps no cache and knows nothing about what it reads: a block cache (``CachedSource``) wraps it by
-calling ``read_ranges`` / ``read_into`` / ``prefetch`` / ``stats`` on it, as ``PlanLoader`` does.
+calling ``read_ranges`` / ``read_into`` / ``prefetch`` / ``stats`` on it, as the decode loader does.
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ class ObjectSource:
             ``backoff * 2**attempt`` seconds (at most ``backoff_max``, with jitter).
         timeout: seconds one attempt may take (``None``: no limit).
         retry_if: ``exc -> bool`` replacing :func:`is_transient`.
-        prefetch_batches: how many batches ahead ``PlanLoader`` prefetches in each worker (0: none).
+        prefetch_batches: how many batches to prefetch ahead (0: none).
         prefetch_bytes: bytes of prefetched requests held at once; further prefetches are skipped until they are read.
     """
 

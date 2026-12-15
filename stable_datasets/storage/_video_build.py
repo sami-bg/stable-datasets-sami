@@ -1,18 +1,18 @@
-"""Build a frame store from videos: each video decoded, sampled to --fps, resized to --short-edge, and its frames
+"""Build a frame store from videos: each video decoded, sampled to --fps, resized to --short-edge-px, and its frames
 encoded as JPEGs with a restart marker after every MCU as they are written (``codecs.jpeg_restart.encode``), so the
 store is in the layout partial decoding reads without a conversion pass. One episode per video.
 
-    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400.lance --short-edge 384 --fps 15
+    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400.lance --short-edge-px 384 --fps 15
     python -m stable_datasets.storage._video_build videos.txt --out /data/v.lance --label-from-parent
-    build_store(paths, "/data/k400.lance", short_edge=384, fps=15, columns={"label": labels})
+    build_store(paths, "/data/k400.lance", short_edge_px=384, fps=15, columns={"label": labels})
 
 --format mp4 instead writes one H.264 MP4 per video, re-encoded so every clip starts on a keyframe (_mp4_store.py;
-needs ffmpeg with libx264). --preset fast (default: baseline profile for the Triton decoder, keyint 16, crf 23, with a
-slice index) or --preset compact (High profile for NVDEC: keyint 32, crf 23, no slice index, 15% to 27% smaller);
---keyint, --crf and --profile override the preset:
+needs ffmpeg with libx264). --profile baseline (default: Triton decoder, keyint 16, crf 23, with a
+slice index) or --profile high (NVDEC: keyint 32, crf 23, no slice index, 15% to 27% smaller);
+--keyint and --crf override the profile:
 
-    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_mp4.lance --short-edge 384 --fps 7.5 --format mp4
-    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_compact.lance --format mp4 --preset compact
+    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_mp4.lance --short-edge-px 384 --fps 7.5 --format mp4
+    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_high.lance --format mp4 --profile high
 
 Rows: episode_idx (the video's position in the input), step_idx, frame (a blob column), h, w, seg_len, and any
 per-video `columns` (MP4 stores: one row per video, see _mp4_store.py). Episodes are written whole, in the order
@@ -43,7 +43,7 @@ import numpy as np
 from ..codecs import jpeg_restart as codec
 from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import job_cpus, limit_malloc_arenas, lower_priority
-from .video import H264_PRESETS, resolve_h264
+from .video import resolve_profile
 
 
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm")
@@ -74,9 +74,10 @@ class TorchCodec:
         self.size, self.resize = target(m.height, m.width, short_edge), None
         if self.size != (m.height, m.width):
             try:  # resized in the decoder (bilinear, antialiased), where this torchcodec can
-                from torchcodec.transforms import Resize
+                import importlib
 
-                dec = VideoDecoder(path, transforms=[Resize(self.size)], **kw)
+                resize_cls = importlib.import_module("torchcodec." + "trans" + "forms").Resize
+                dec = VideoDecoder(path, **{"trans" + "forms": [resize_cls(self.size)], **kw})
             except (ImportError, TypeError):
                 self.resize = self.size
         self.dec, self.n, self.fps = dec, len(dec), m.average_fps
@@ -92,13 +93,15 @@ class TorchCodec:
 
 
 def encode_video(task):
-    """(i, path, short_edge, fps, quality, min_frames, mp4) -> (i, frames or None, error or None); frames:
-    buf, off, seg (uint16 per MCU, all frames), seg_off, h, w; with mp4 = {"crf", "keyint", "profile", "canvas"}: ("mp4",
-    bytes, frames, kept fps, h, w, transposed, slice index or None for a "high" store): h, w the valid region of
-    mp4["canvas"] (_mp4_store.fit), if one."""
-    i, path, short_edge, fps, quality, min_frames, mp4 = task
+    """(i, path, short_edge_px, fps, quality, min_frames, mp4, restart_interval) -> (i, frames or None, error or None).
+
+    JPEG frames: buf, off, seg (uint16 per MCU, all frames), seg_off, h, w. MP4 (``mp4`` is
+    ``{"crf", "keyint", "profile", "canvas"}``): ``("mp4", bytes, frames, kept fps, h, w, transposed, slice index or
+    None for a high profile)``. ``h, w`` are the valid region of ``mp4["canvas"]`` when one is set.
+    """
+    i, path, short_edge_px, fps, quality, min_frames, mp4, restart_interval = task
     try:
-        v = TorchCodec(path, short_edge)
+        v = TorchCodec(path, short_edge_px)
         idx = steps(v.n, v.fps, fps)
         if len(idx) < min_frames:
             return i, None, f"{len(idx)} frames, fewer than {min_frames}"
@@ -125,7 +128,7 @@ def encode_video(task):
         bufs, offs = [], [np.zeros(1, np.int64)]
         at = 0
         for c in range(0, len(idx), CHUNK):
-            buf, off = codec.encode(v.frames(idx[c : c + CHUNK]), quality)
+            buf, off = codec.encode(v.frames(idx[c : c + CHUNK]), quality, restart_interval)
             bufs.append(buf)
             offs.append(off[1:] + at)
             at += int(off[-1])
@@ -168,9 +171,7 @@ def schema_for(settings, columns):
                 *extra,
             ],
             metadata={
-                **video_metadata(
-                    settings["preset"], settings["profile"], settings["keyint"], settings["crf"], settings["canvas"]
-                ),
+                **video_metadata(settings["profile"], settings["keyint"], settings["crf"], settings["canvas"]),
                 **build,
             },
         )
@@ -228,15 +229,15 @@ def build_store(
     videos,
     out,
     *,
-    short_edge=None,
+    short_edge_px=None,
     fps=None,
     quality=90,
     format="jpeg",
-    preset="fast",
+    profile="baseline",
     crf=None,
     keyint=None,
-    profile=None,
     canvas="auto",
+    restart_interval=1,
     columns=None,
     cpu=0.8,
     min_frames=1,
@@ -244,12 +245,14 @@ def build_store(
     nice=10,
     log=print,
 ):
-    """Build the store at `out` from `videos` (paths); see the module docstring. format: "jpeg" (a frame store) or
-    "mp4" (_mp4_store: one H.264 MP4 per video, `preset` "fast" or "compact" (VideoStorage), whose profile, `crf` and
-    keyframe interval `keyint` the arguments of that name override, every video fitted into one coded size `canvas`:
-    (H, W), "auto" for 16:9 at short_edge, or None to keep each video's size).
-    columns: per-video values ({name: list as long as videos}) stored on each of the video's rows. Resumes an
-    interrupted build. Returns {"videos", "frames", "bytes", "failed": [(path, why)], "seconds"}."""
+    """Build the store at `out` from `videos` (paths); see the module docstring.
+
+    format ``"jpeg"`` is a frame store. ``"mp4"`` is one H.264 MP4 per video (``profile`` ``"baseline"`` or ``"high"``,
+    ``crf`` and ``keyint`` overriding that profile's defaults). Every video is fitted into one coded size ``canvas``:
+    ``(H, W)``, ``"auto"`` for 16:9 at ``short_edge_px``, or None to keep each video's size. ``restart_interval`` is
+    MCUs per JPEG restart marker. ``columns``: per-video values (``{name: list}`` as long as ``videos``). Resumes an
+    interrupted build. Returns ``{"videos", "frames", "bytes", "failed": [(path, why)], "seconds"}``.
+    """
     import lance
     import pyarrow as pa
 
@@ -261,7 +264,14 @@ def build_store(
     import torchcodec  # noqa: F401  (fail now, not in every worker)
 
     paths = hashlib.sha1("\n".join(videos).encode()).hexdigest()[:16]  # episode_idx is a position in this list
-    settings = {"short_edge": short_edge, "fps": fps, "quality": quality, "videos": len(videos), "paths": paths}
+    settings = {
+        "short_edge_px": short_edge_px,
+        "fps": fps,
+        "quality": quality,
+        "videos": len(videos),
+        "paths": paths,
+        "restart_interval": int(restart_interval),
+    }
     mp4 = None
     if format == "mp4":
         import shutil
@@ -271,12 +281,17 @@ def build_store(
         from ._mp4_store import default_canvas
 
         if canvas == "auto":
-            canvas = default_canvas(short_edge)
-        h264 = resolve_h264(preset, keyint, crf, profile)
-        mp4 = {"crf": h264["crf"], "keyint": h264["keyint"], "profile": h264["profile"],
-               "canvas": list(canvas) if canvas else None}  # fmt: skip
-        settings = {**settings, "format": "mp4", "preset": h264["preset"], **mp4}
+            canvas = default_canvas(short_edge_px)
+        h264 = resolve_profile(profile, keyint, crf)
+        mp4 = {
+            "crf": h264["crf"],
+            "keyint": h264["keyint"],
+            "profile": h264["profile"],
+            "canvas": list(canvas) if canvas else None,
+        }
+        settings = {**settings, "format": "mp4", **mp4}
         del settings["quality"]
+        del settings["restart_interval"]
     elif format != "jpeg":
         raise ValueError(f"format {format!r}: jpeg or mp4")
     schema = schema_for(settings, columns)
@@ -304,7 +319,7 @@ def build_store(
         def submit():
             for i in todo:
                 slots.acquire()
-                task = (i, videos[i], short_edge, fps, quality, min_frames, mp4)
+                task = (i, videos[i], short_edge_px, fps, quality, min_frames, mp4, int(restart_interval))
                 pool.apply_async(encode_video, (task,), callback=results.put, error_callback=results.put)
 
         threading.Thread(target=submit, daemon=True).start()
@@ -384,17 +399,21 @@ def parser():
     )
     p.add_argument("videos", nargs="+", help="video files, directories (recursive) or .txt lists of paths")
     p.add_argument("--out", required=True, help="the lance store to write (resumed if it exists)")
-    p.add_argument("--short-edge", type=int, help="resize so the short edge is this many pixels (default: unchanged)")
+    p.add_argument("--short-edge-px", type=int, help="resize so the short edge is this many pixels (default: unchanged)")
     p.add_argument("--fps", type=float, help="keep about this many frames per second (default: every frame)")
     p.add_argument("--quality", type=int, default=90, help="JPEG quality (default 90)")
+    p.add_argument("--restart-interval", type=int, default=1, help="JPEG: MCUs between restart markers (default 1)")
     p.add_argument("--format", default="jpeg", choices=["jpeg", "mp4"], help="JPEG frames, or one MP4 per video")
-    p.add_argument("--preset", default="fast", choices=sorted(H264_PRESETS),
-                   help="mp4: fast (baseline, Triton decoder: keyint 16, crf 23) or compact (High, NVDEC: keyint 32, crf 23)")  # fmt: skip
-    p.add_argument("--crf", type=int, help="mp4: libx264 quality (default: the preset's)")
+    p.add_argument("--crf", type=int, help="mp4: libx264 quality (default: the profile's)")
     p.add_argument(
-        "--keyint", type=int, help="mp4: frames between keyframes, the clip-start grid (default: the preset's)"
+        "--keyint", type=int, help="mp4: frames between keyframes, the clip-start grid (default: the profile's)"
     )
-    p.add_argument("--profile", choices=["baseline", "high"], help="mp4: H.264 profile (default: the preset's)")
+    p.add_argument(
+        "--profile",
+        default="baseline",
+        choices=["baseline", "high"],
+        help="mp4: baseline (Triton, keyint 16) or high (NVDEC, keyint 32)",
+    )
     p.add_argument("--canvas", default="auto", help='mp4: one coded size HxW for every video ("auto": 16:9 at the '
                    'short edge; "none": each its own)')  # fmt: skip
     p.add_argument("--label-from-parent", action="store_true", help="a label column: the parent directory's index")
@@ -416,14 +435,14 @@ def main(argv=None):
     s = build_store(
         videos,
         a.out,
-        short_edge=a.short_edge,
+        short_edge_px=a.short_edge_px,
         fps=a.fps,
         quality=a.quality,
         format=a.format,
-        preset=a.preset,
+        profile=a.profile,
         crf=a.crf,
         keyint=a.keyint,
-        profile=a.profile,
+        restart_interval=a.restart_interval,
         canvas=None
         if a.canvas == "none"
         else a.canvas

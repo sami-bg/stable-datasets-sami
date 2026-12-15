@@ -1,11 +1,11 @@
 """The planner's :class:`Records` of a video store: where each video's bytes are and what ``H264`` / ``Mp4Clips`` /
 ``JpegFrames`` need to address its frames, built once from the store and cached next to it.
 
-An MP4 store keeps each video as one blob, so its records point into the Lance files. A ``"fast"`` (baseline) store has
+An MP4 store keeps each video as one blob, so its records point into the Lance files. A baseline store has
 a slice index: the frame sizes, the coded geometry and where each video's slice records start go into
 ``_clips.h264.npz``, and the slice records themselves (every frame's slices: where they sit in the frame, how long they
 are, where their data starts, their quantizer: the GPU decoder's input, copied from the store's slice index) into
-``_clips.h264.slices.npy``, a flat array the loader's processes memory-map. A ``"compact"`` (High profile) store has no
+``_clips.h264.slices.npy``, a flat array the loader's processes memory-map. A high-profile store has no
 slice index and B-frames, so a video is not addressable below the whole MP4: ``_clips.mp4-clips.npz`` holds the frame
 counts and sizes, and the video is the one unit a clip reads. A JPEG store keeps one blob per frame, which the records
 point into where Lance keeps it (no copy of any frame): the planner addresses a video as its one JPEG header and then

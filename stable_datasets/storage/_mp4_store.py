@@ -5,13 +5,13 @@ starts on a keyframe and is decoded straight to pixels, with no pre-roll and no 
     video, start = store.clips(rng, 64, frames=16)      # random clips: a video uniformly, then a keyframe start in it
     clip = store.decode(video[0], start[0], 16)         # (16, H, W, 3) uint8
 
-Encoding (storage._video_build --format mp4, VideoStorage presets): libx264 at --crf, a closed GOP of --keyint frames,
+Encoding (storage._video_build --format mp4, VideoStorage profiles): libx264 at --crf, a closed GOP of --keyint frames,
 so each keyframe is an entry point that needs no earlier frame, 4:2:0 (frames cropped to even sizes), and the moov box
 first (+faststart) so a reader finds every frame without reading the rest. Two profiles:
 
-  baseline  (preset "fast": keyint 16, crf 23) the subset codecs.gpu_h264 decodes: CAVLC, no B-frames, no deblocking
+  baseline  (keyint 16, crf 23) the subset codecs.gpu_h264 decodes: CAVLC, no B-frames, no deblocking
             (-tune fastdecode), one slice per macroblock row, and a slice index stored beside each video.
-  high      (preset "compact": keyint 32, crf 23) libx264's own High profile: CABAC, B-frames (-bf 3), deblocking, one
+  high      (keyint 32, crf 23) libx264's own High profile: CABAC, B-frames (-bf 3), deblocking, one
             slice per frame and no slice index. 15% to 27% smaller; decoded by NVDEC (codecs.nvdec) or libavcodec.
 
 The store keeps frames at the build's fps, so the clip stride is fixed then (frameskip 4 at 30 fps: --fps 7.5).
@@ -34,7 +34,7 @@ decoder asks for: the header and the clip's GOPs (about a third of a 10 s video'
 
 Rows: episode_idx, video (a blob column), frames, fps (the kept rate), h, w (the valid region), transposed, and any
 per-video columns (and, for a baseline store, slices: its slice index). The schema metadata under VIDEO_KEY holds
-{"format", "codec", "preset", "profile", "slice_index", "b_frames", "keyint", "crf", "canvas"}.
+{"format", "codec", "profile", "slice_index", "b_frames", "keyint", "crf", "canvas"}.
 """
 
 import io
@@ -46,17 +46,16 @@ import tempfile
 import numpy as np
 
 
-VIDEO_KEY, VIDEO_FORMAT = b"stable_datasets.video_store", 2
+VIDEO_KEY, VIDEO_FORMAT = b"stable_datasets.video_store", 3
 
 
-def video_metadata(preset, profile, keyint, crf, canvas=None):
+def video_metadata(profile, keyint, crf, canvas=None):
     m = {
         "format": VIDEO_FORMAT,
         "codec": "h264",
-        "preset": preset,
         "profile": profile,
         "slice_index": profile == "baseline",
-        "b_frames": profile == "high",
+        "b_frames": 0 if profile == "baseline" else 3,
         "keyint": keyint,
         "crf": crf,
         "canvas": canvas,
@@ -99,20 +98,20 @@ def video_format(schema):
         raise ValueError(f"video store format {m['format']} is newer than this version reads: upgrade stable_datasets")
     if m["format"] < VIDEO_FORMAT:
         raise ValueError(
-            f"video store format {m['format']} predates the VideoStorage presets (format {VIDEO_FORMAT}): rebuild the store"
+            f"video store format {m['format']} predates profile metadata (format {VIDEO_FORMAT}): rebuild the store"
         )
     return m
 
 
 def store_info(path):
-    """What the store at `path` records about its encoding, from its schema alone: {"preset", "profile", "slice_index",
-    "b_frames", "keyint", "crf", "canvas"} (the loader picks its decoder from it)."""
+    """What the store at `path` records about its encoding, from its schema alone: {"profile", "slice_index",
+    "b_frames", "keyint", "crf", "canvas"} (the decoder is chosen from ``profile`` / ``slice_index``)."""
     import lance
 
     m = video_format(lance.dataset(path).schema)
     if m is None:
         raise ValueError(f"{path} is not an MP4 store (storage._video_build --format mp4)")
-    return {k: m[k] for k in ("preset", "profile", "slice_index", "b_frames", "keyint", "crf", "canvas")}
+    return {k: m[k] for k in ("profile", "slice_index", "b_frames", "keyint", "crf", "canvas")}
 
 
 def encode(chunks, h, w, fps, crf=23, keyint=16, profile="baseline", speed="medium"):

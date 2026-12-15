@@ -80,9 +80,10 @@ class Storage:
         """The backend of a cache this layout wrote. ``metadata`` is its ``_metadata.json``."""
         raise NotImplementedError
 
-    def loader(self, dataset: StableDataset, batch_size: int, **kwargs):
-        """A batch loader over a dataset in this storage."""
-        raise NotImplementedError(f"{type(self).__name__} has no batch loader")
+    def decode_session(self, dataset: StableDataset, **kwargs):
+        """A decode session for this layout, or None when ``decode_loader`` should collate rows."""
+        del dataset, kwargs
+        return None
 
     def read_row(self, dataset: StableDataset, physical_idx: int) -> dict:
         """Read one raw row by physical index from ``dataset``'s backend."""

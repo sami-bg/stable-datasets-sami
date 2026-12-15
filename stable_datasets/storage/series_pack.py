@@ -4,7 +4,7 @@ Lance reads a large binary row whole and cannot read part of it (about 2.3 ms pe
 that crops 1024 of 4000 steps still pays for all 4000. The first loader over a ``Series`` column packs its values once
 into ``_series.<column>.<id>.bin`` next to the Lance dataset (``<id>`` names the Lance data files, so a rewritten store
 gets a new pack); every later one memory-maps the index (a start offset and a length per row) and reads exactly the
-byte ranges its transforms need, straight into the batch tensor:
+byte ranges a window needs, straight into the batch tensor:
 
     pack = series_pack(dataset, "eeg")
     window, stats = pack.read(rows, starts, 1024)          # (B, 1024, C), each row's steps [start, start + 1024)
@@ -80,7 +80,7 @@ class SeriesPack:
         (short rows end in ``pad_value``), and the :class:`ReadStats`.
 
         ``boxes`` = ``(sample, t0, t1)`` reads only those step ranges of each row (a sparse window: the rest of the
-        window is zeros, and the transforms never look at it); without it each row's whole window is read. ``pin``
+        window is zeros); without it each row's whole window is read. ``pin``
         reads into page-locked memory, for a host-to-device copy in this process. ``share`` reads, inside a DataLoader
         worker, into shared memory, for a window that is handed to the main process as it is.
         """

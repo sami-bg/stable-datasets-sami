@@ -17,7 +17,7 @@ class Kinetics(BaseDatasetBuilder):
 
     The dataset is distributed by third-party mirrors, so ``data_dir=`` is required: download and extract once, then
     ``Kinetics(split="train", data_dir=..., storage=VideoStorage(codec="h264", ...))`` stores the clips as GOP-aligned
-    MP4 or restart-JPEG frames and ``ds.loader(...)`` reads random clip windows. Class ids are the sorted class
+    MP4 or restart-JPEG frames and ``ds.decode_loader(...)`` reads random clip windows. Class ids are the sorted class
     folder names across all present splits.
     """
 

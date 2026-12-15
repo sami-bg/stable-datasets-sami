@@ -227,7 +227,7 @@ class BaseDatasetBuilder:
             storage: How to store the canonical dataset (a stable_datasets.storage.Storage such as VideoStorage, or an
                 alias such as "mp4", "jpeg" or "frames"; default: the builder's STORAGE, else what the features
                 declare). Part of the cache fingerprint. A lossy copy is not a canonical layout: use
-                ``ds.materialize(...)`` or ``ds.loader(..., materialize=...)``.
+                ``ds.materialize(...)``.
             on_error: What an item that fails to build or materialize does: ``"raise"`` (default) aborts, ``"skip"``
                 drops it, ``"quarantine"`` drops it and records it (retryable or permanent) in ``quarantine.jsonl``
                 next to the store; see :mod:`stable_datasets.core.quarantine`.
@@ -246,7 +246,7 @@ class BaseDatasetBuilder:
         if removed:
             raise TypeError(
                 f"{cls.__name__}() no longer takes {removed}: a lossy copy is ds.materialize(...) on the loaded "
-                "dataset, or ds.loader(..., materialize='separate')"
+                "dataset"
             )
         backend_kwargs = dict(backend_kwargs or {})
 
@@ -269,7 +269,7 @@ class BaseDatasetBuilder:
         if isinstance(requested, Storage) and requested.layout == "resized-images":
             raise ValueError(
                 "storage=ResizedImageStorage(...) is a lossy copy, not a canonical layout: use "
-                "ds.materialize(storage=ResizedImageStorage(...)) or ds.loader(..., materialize='separate') instead"
+                "ds.materialize(storage=ResizedImageStorage(...)) instead"
             )
         ErrorPolicy(on_error, max_corrupt_ratio)  # a bad argument fails before any download
         if requested is None:

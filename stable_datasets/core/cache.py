@@ -239,7 +239,7 @@ def _check_schema_fingerprint(found: str, features: Features, cache_dir: Path) -
     if found != expected_fp:
         local = _uri.local_path(os.fspath(cache_dir))
         reencoded = (
-            " It was re-encoded in place (ds.reencode), so it no longer holds the canonical data; open it with its "
+            " It was re-encoded in place, so it no longer holds the canonical data; open it with its "
             "own features, or delete it to rebuild the canonical cache."
             if local is not None and (local / "materialize.json").exists()
             else ""

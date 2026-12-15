@@ -61,7 +61,7 @@ class Codec(Protocol):
     def cover(self, meta: dict[str, np.ndarray], record: np.ndarray, boxes) -> Units:
         """Units of ``record[i]`` that ``boxes`` needs. ``meta`` holds per-record arrays; ``boxes`` is either
         an ``(n, 2 * ndim)`` array of single boxes ``(start_0, ..., start_k, stop_0, ..., stop_k)`` or a CSR
-        multi-box :class:`~stable_datasets.transforms.Regions`."""
+        multi-box object with ``boxes`` and ``offsets``."""
         ...
 
 

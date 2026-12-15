@@ -22,7 +22,7 @@ _MNIST_C_URL = "https://zenodo.org/records/3239543/files/mnist_c.zip?download=1"
 class MNISTC(BaseDatasetBuilder):
     """MNIST-C: a corrupted MNIST benchmark for out-of-distribution robustness.
 
-    MNIST-C applies 15 corruptions (noise, blur, affine transforms, digital and
+    MNIST-C applies 15 corruptions (noise, blur, affine distortions, digital and
     weather-like artifacts) to the MNIST train and test sets at a single severity
     per corruption. Each corruption is exposed as a builder config; the
     ``identity`` config is the uncorrupted MNIST reference shipped in the same

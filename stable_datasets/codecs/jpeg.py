@@ -10,7 +10,6 @@ rather than via a loader flag: lossless speedups stay always on, while approxima
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 
 import numpy as np
 
@@ -80,71 +79,14 @@ def choose_dct_scale(src_shape: Sequence[int], target_size: int | Sequence[int])
     return DENOM_TO_DCT_SCALE[dct_denom_from_ratio(ratio)]
 
 
-def _min_scale_ratios_for_node(node: Any, params: Any, in_shapes: np.ndarray) -> np.ndarray:
-    """Per-sample minimum ``min(src_h / out_h, src_w / out_w)`` across all branches consuming the decoded image."""
-    from ..transforms import (
-        Compose,
-        Flip,
-        MultiView,
-        RandomApply,
-        RandomChoice,
-        RandomResizedCrop,
-        Resize,
-    )
-    from ..transforms.compiler import CompiledPipeline
+def select_dct_scales(ratios: np.ndarray) -> np.ndarray:
+    """Per-sample scale ratios ``min(src_h / out_h, src_w / out_w)`` to DCT denominators in ``{1, 2, 4, 8}``.
 
-    n = len(in_shapes)
-    ones = np.ones(n, dtype=np.float64)
-    if node is None:
-        return ones
-    if isinstance(node, CompiledPipeline):
-        return _min_scale_ratios_for_node(node.transform, params, in_shapes)
-    if isinstance(node, RandomResizedCrop):
-        out_h, out_w = node._out_hw()
-        boxes = np.asarray(params["box"], dtype=np.float64)
-        crop_h = np.maximum(boxes[:, 2] - boxes[:, 0], 0.0)
-        crop_w = np.maximum(boxes[:, 3] - boxes[:, 1], 0.0)
-        return np.minimum(crop_h / float(out_h), crop_w / float(out_w))
-    if isinstance(node, Resize):
-        out = node.out_shape({}, np.rint(in_shapes).astype(np.int64))
-        return np.minimum(in_shapes[:, 0] / out[:, 0], in_shapes[:, 1] / out[:, 1])
-    if isinstance(node, MultiView):
-        branch_params = params["branches"]
-        ratios = np.full(n, np.inf, dtype=np.float64)
-        for br, bp in zip(node.branches, branch_params):
-            ratios = np.minimum(ratios, _min_scale_ratios_for_node(br, bp, in_shapes))
-        return np.where(np.isfinite(ratios), ratios, 1.0)
-    if isinstance(node, RandomApply):
-        inner_ratios = _min_scale_ratios_for_node(node.op, params["inner"], in_shapes)
-        return np.where(np.asarray(params["apply"], dtype=bool), inner_ratios, 1.0)
-    if isinstance(node, RandomChoice):
-        choice = np.asarray(params["choice"], dtype=np.int64)
-        out = np.ones(n, dtype=np.float64)
-        for k, (sub, sp) in enumerate(zip(node.ops, params["inner"])):
-            sel = choice == k
-            if np.any(sel):
-                sub_r = _min_scale_ratios_for_node(sub, sp, in_shapes)
-                out[sel] = sub_r[sel]
-        return out
-    if isinstance(node, Compose):
-        for op, p in zip(node.ops, params):
-            if isinstance(op, (RandomResizedCrop, Resize, MultiView)):
-                return _min_scale_ratios_for_node(op, p, in_shapes)
-            if isinstance(op, (Flip,)) or getattr(op, "pointwise", False):
-                continue
-            if isinstance(op, (RandomApply, RandomChoice)):
-                return _min_scale_ratios_for_node(op, p, in_shapes)
-            # Any non-resizing spatial op (RandomCrop, CenterCrop, a custom callable, etc.) requires full resolution.
-            return ones
-        return ones
-    return ones
-
-
-def select_dct_scales(chain: Any, params: Any, full_shapes: np.ndarray) -> np.ndarray:
-    """Compute per-sample safe DCT downscale denominators ``(B,)`` in ``{1, 2, 4, 8}`` for ``dct_scale='auto'``."""
-    shapes = np.atleast_2d(np.asarray(full_shapes, dtype=np.float64))
-    ratios = _min_scale_ratios_for_node(chain, params, shapes)
-    return np.where(ratios >= 8.0, 8, np.where(ratios >= 4.0, 4, np.where(ratios >= 2.0, 2, 1))).astype(np.int32)
+    A ratio of at least 8, 4 or 2 selects ``8``, ``4`` or ``2``; anything smaller stays at full resolution (``1``).
+    The caller computes the ratios. This function does not inspect a pipeline.
+    """
+    values = np.asarray(ratios, dtype=np.float64).reshape(-1)
+    return np.where(values >= 8.0, 8, np.where(values >= 4.0, 4, np.where(values >= 2.0, 2, 1))).astype(np.int32)
 
 
 class _HybridMethod:

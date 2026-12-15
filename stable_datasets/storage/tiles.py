@@ -7,8 +7,7 @@
 
     storage = TileStorage(tile=512, levels=(1, 2), min_tissue=0.05)
     ds = CAMELYON16(split="train", storage=storage)                   # or any builder that yields slides
-    loader = ds.loader(64, transforms=Compose(RandomCrop(224), Flip(), Normalize()), mpp=0.5,
-                       sampler=Tissue(min_fraction=0.5), workers=4)    # tiles of 0.5 microns per pixel
+    loader = ds.decode_loader(64, sampler=Tissue(min_fraction=0.5))  # pass mpp= via the storage session below
 
 A slide is an example whose ``image`` (and optionally ``mask``) is a path read by tifffile or OpenSlide, a list of
 numpy arrays (the pyramid levels, finest first) or one array / PIL image. It becomes one Lance row per tile and
@@ -18,11 +17,8 @@ level: ``slide``, ``level``, ``mpp`` (microns per pixel), ``row``, ``col``, ``y`
 grid, and the slide's other columns (its label). Where the source stores exactly the tile as a YCbCr JPEG it is
 re-coded bit for bit; elsewhere the pixels are encoded once at ``quality``.
 
-``loader`` reads the tiles through the planner (``Planner`` + ``RestartJpeg``, indexed by a per-node
-:class:`~stable_datasets.storage.record_index.RecordIndex`): a crop reads and decodes only the MCUs it covers, and
-the fused decode and view fast paths apply. A pipeline with ``source=["image", "mask"]`` takes the paired path
-instead: whole tiles of both columns through ``PlanLoader.from_dataset`` and the fused ``img2d.paired_spatial`` view
-(bilinear image, nearest mask).
+``decode_loader`` reads the image tiles through ``RestartJpeg``, indexed by a per-node
+:class:`~stable_datasets.storage.record_index.RecordIndex`: a crop reads and decodes only the MCUs it covers.
 """
 
 from __future__ import annotations
@@ -212,12 +208,10 @@ class TileStorage(RowStorage):
 
     # -- reading -----------------------------------------------------------------------------------------------
 
-    def loader(
+    def decode_session(
         self,
         dataset,
-        batch_size: int,
         *,
-        transforms=None,
         level: int | None = None,
         mpp: float | None = None,
         mpp_tol: float = 0.1,
@@ -233,54 +227,30 @@ class TileStorage(RowStorage):
         dct_scale: str | None = None,
         **kwargs,
     ):
-        """A :class:`~stable_datasets.loading.PlanLoader` over the tiles of one pyramid level: ``level`` (as in the
-        source) or ``mpp`` (tiles within ``mpp_tol`` of it; default: the finest level stored). ``full_tiles`` leaves
-        out the partial tiles at the right and bottom edge of a slide. Pass a sampler such as
-        :class:`~stable_datasets.loading.Tissue` to draw tiles by their tissue; the default visits every tile once per
-        epoch. Batches hold ``image`` (and ``mask`` when ``transforms`` read it), ``label`` and, from the planner
-        path, the tile row ``sample_idx``."""
-        from ..loading import PlanLoader, SamplingIndex
-        from .packed import pack_loader
+        """A decode session over the image tiles of one pyramid level.
+
+        ``level`` (as in the source) or ``mpp`` (tiles within ``mpp_tol`` of it; default: the finest level stored).
+        ``full_tiles`` leaves out the partial tiles at the right and bottom edge of a slide. A
+        :class:`~stable_datasets.loading.sampling.Tissue` sampler draws tiles by their tissue fraction.
+        """
+        from .packed import image_session
 
         positions, tissue = self._select(dataset, level, mpp, mpp_tol, full_tiles)
-        chain = dataset._transform if transforms is None else transforms
-        common = {
-            "sampler": sampler,
-            "shuffle": shuffle,
-            "seed": seed,
-            "epoch": epoch,
-            "rank": rank,
-            "world_size": world_size,
-            "drop_last": drop_last,
-        }
-        if not _reads_mask(chain):
-            return pack_loader(
-                dataset,
-                "image",
-                batch_size,
-                transforms=chain,
-                rows=positions,
-                tissue=tissue,
-                label=label,
-                dct_scale=dct_scale,
-                **common,
-                **kwargs,
-            )
-        if "mask" not in dataset.features:
-            raise ValueError("the transforms read 'mask' but the dataset has no mask column")
-        if dct_scale is not None:
-            raise ValueError("dct_scale applies to the planner path: transforms that read 'mask' take whole tiles")
-        columns = ["image", "mask"]
-        labels = None
-        if label is not None and label in dataset.features:
-            labels = np.asarray(dataset.column(label))
-            if labels.dtype.kind in "iuf":
-                columns.append(label)
-            else:
-                labels = None
-        index = SamplingIndex(positions, label=None if labels is None else labels[positions], tissue=tissue[positions])
-        return PlanLoader.from_dataset(
-            dataset, batch_size, transforms=chain, columns=columns, index=index, **common, **kwargs
+        return image_session(
+            dataset,
+            "image",
+            rows=positions,
+            tissue=tissue,
+            label=label,
+            dct_scale=dct_scale,
+            sampler=sampler,
+            shuffle=shuffle,
+            seed=seed,
+            epoch=epoch,
+            rank=rank,
+            world_size=world_size,
+            drop_last=drop_last,
+            **kwargs,
         )
 
     def _select(self, dataset, level, mpp, mpp_tol, full_tiles):
@@ -304,11 +274,6 @@ class TileStorage(RowStorage):
             have = sorted({(int(lv), round(float(m), 4)) for lv, m in zip(levels, mpps)})
             raise ValueError(f"no {'full ' if full_tiles else ''}tiles at {what}; stored (level, mpp): {have}")
         return positions, np.asarray(dataset.column("tissue"), np.float32)
-
-
-def _reads_mask(chain) -> bool:
-    sources = getattr(getattr(chain, "transform", chain), "sources", ())
-    return any(s.split(".", 1)[0] == "mask" for s in sources)
 
 
 def _level_of(mask, shape, key) -> int:

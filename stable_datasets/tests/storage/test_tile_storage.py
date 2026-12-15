@@ -1,32 +1,28 @@
 """``TileStorage``: slides as a grid of restart-coded JPEG tiles per pyramid level, with aligned lossless mask tiles and
-a tissue fraction per tile, read back through ``PlanLoader`` (partial-MCU decode, ``Tissue`` sampling, paired image +
-mask views)."""
+a tissue fraction per tile."""
 
 # ruff: noqa: E402  (the imports follow the importorskip checks)
 
 from __future__ import annotations
 
 import io
-import json
 
 import numpy as np
 import pytest
 
 
 pytest.importorskip("numba")
-torch = pytest.importorskip("torch")
 tifffile = pytest.importorskip("tifffile")
 pytest.importorskip("imagecodecs")
 from PIL import Image as PILImage
 
-import stable_datasets.transforms as T
 from stable_datasets.codecs import ImagePrep, jpeg_restart
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
-from stable_datasets.loading import SamplingIndex, Tissue, coerce_sampler
+from stable_datasets.loading import SamplingIndex, Tissue
 from stable_datasets.storage import TileStorage
-from stable_datasets.storage._slides import OpenSlideSlide, TiffSlide, open_slide, saturation
+from stable_datasets.storage._slides import OpenSlideSlide, TiffSlide, open_slide
 
 
 FEATURES = Features({"image": Image(), "mask": Mask(), "label": ClassLabel(names=["normal", "tumor"])})
@@ -356,197 +352,6 @@ def lossless_store(tiff_slide, tmp_path, *, tile=64, **kw):
 
 
 @pytest.mark.parametrize("reference", [True, False])
-def test_decoded_patches_equal_the_region_read_at_the_same_level(tiff_slide, tmp_path, reference):
-    ds = lossless_store(tiff_slide, tmp_path)
-    level, y, x = columns(ds, "level", "y", "x")
-    openslide_slide = OpenSlideSlide(tiff_slide) if _has_openslide() else None
-    for lv in (0, 1, 2):
-        direct = tifffile.imread(tiff_slide, series=0, level=lv)
-        loader = ds.loader(6, transforms=T.Compose(T.CenterCrop(32)), level=lv, reference=reference, batches=1, seed=1)
-        for batch in loader:
-            for patch, rec in zip(batch["image"].numpy(), batch["sample_idx"].tolist()):
-                y0, x0 = y[rec] + 16, x[rec] + 16
-                assert level[rec] == lv
-                expected = direct[y0 : y0 + 32, x0 : x0 + 32].transpose(2, 0, 1)
-                error = np.abs(patch.astype(int) - expected)
-                assert error.max() == 0 if reference else (error.mean() < 0.5 and error.max() <= 12)
-                if openslide_slide is not None:
-                    assert np.array_equal(openslide_slide.read(lv, y0, x0, 32, 32).transpose(2, 0, 1), expected)
-
-
-def test_chroma_upsampling_is_the_only_difference_from_a_whole_tile_decoder(tiff_slide_420, tmp_path):
-    ds = lossless_store(tiff_slide_420, tmp_path, levels=(0,))
-    direct = tifffile.imread(tiff_slide_420, series=0, level=0)
-    batch = next(iter(ds.loader(8, transforms=T.Compose(T.CenterCrop(32)), level=0, batches=1, seed=1)))
-    for patch, rec in zip(batch["image"].numpy(), batch["sample_idx"].tolist()):
-        y0, x0 = ds[rec]["y"] + 16, ds[rec]["x"] + 16
-        assert np.abs(patch.astype(int) - direct[y0 : y0 + 32, x0 : x0 + 32].transpose(2, 0, 1)).mean() < 2
-
-
-def test_a_crop_reads_and_decodes_only_the_mcus_it_touches(tiff_slide, tmp_path):
-    ds = lossless_store(tiff_slide, tmp_path, levels=(0,), tile=128)
-    loader = ds.loader(8, transforms=T.Compose(T.RandomCrop(16)), level=0, batches=1, seed=3)
-    stats = loader.explain(analyze=True).analyze
-    assert stats.total_units == stats.samples * 8 * 8
-    assert stats.decoded_units <= stats.samples * 4, "a 16 px crop touches at most 2 x 2 of a tile's 8 x 8 MCUs"
-    assert stats.bytes_read < stats.full_record_bytes // 2
-
-
-def test_only_the_tiles_sampled_are_read(tiff_slide, tmp_path):
-    ds = lossless_store(tiff_slide, tmp_path, tile=128)
-    level, tissue = columns(ds, "level", "tissue")
-    loader = ds.loader(4, transforms=T.Compose(T.RandomCrop(16)), level=0, sampler=Tissue(0.1), batches=1, seed=0)
-    plan = loader.planner.plan(np.random.default_rng(5), 64)
-    assert set(plan.record) <= set(np.flatnonzero((level == 0) & (tissue >= 0.1)))
-    stored = ds.column("image")
-    assert plan.reads.size.sum() < 0.35 * sum(len(stored[r]) for r in plan.record)
-
-
-@pytest.mark.parametrize("workers", [0, 2])
-def test_preemption_resume_is_bit_exact_for_tissue_and_epoch_samplers(tiff_slide, tmp_path, workers):
-    from stable_datasets.loading import EpochSampler
-
-    ds = lossless_store(tiff_slide, tmp_path)
-    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
-    makers = [
-        lambda: ds.loader(3, transforms=tf, level=0, sampler=Tissue(0.3), batches=5, seed=7, workers=workers),
-        lambda: ds.loader(
-            4, transforms=tf, level=0, sampler=EpochSampler(shuffle=True, seed=2), seed=7, workers=workers
-        ),
-    ]
-    for make in makers:
-        ref = list(make())
-        first = make()
-        it = iter(first)
-        head = [next(it), next(it)]
-        state = first.state_dict()
-        first.close()
-        resumed = make()
-        resumed.load_state_dict(state)
-        got = head + list(resumed)
-        resumed.close()
-        assert len(got) == len(ref)
-        for a, b in zip(got, ref):
-            assert torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
-
-
-def test_loader_is_seed_deterministic_and_worker_invariant(tiff_slide, tmp_path):
-    ds = lossless_store(tiff_slide, tmp_path)
-    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
-    make = lambda **kw: list(ds.loader(4, transforms=tf, level=0, sampler=Tissue(0.3), batches=3, seed=7, **kw))  # noqa: E731
-    first, again = make(), make()
-    assert all(
-        torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
-        for a, b in zip(first, again)
-    )
-    parallel = make(workers=2)
-    assert all(torch.equal(a["image"], b["image"]) for a, b in zip(first, parallel))
-
-
-def test_loader_without_a_sampler_visits_each_tile_once_per_epoch(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    batches = list(ds.loader(5, transforms=T.Compose(T.CenterCrop(32)), level=0, shuffle=True, seed=2))
-    records = torch.cat([b["sample_idx"] for b in batches]).tolist()
-    full = [i for i in range(len(ds)) if (ds[i]["height"], ds[i]["width"]) == (64, 64)]
-    assert sorted(records) == full
-    assert all(b["label"].tolist() == [ds[r]["label"] for r in b["sample_idx"].tolist()] for b in batches)
-
-
-def test_level_mpp_and_partial_tile_selection(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64))
-    tf = T.Compose(T.CenterCrop(16))
-    level, mpp, h, w = columns(ds, "level", "mpp", "height", "width")
-
-    def records(**kw):
-        return set(torch.cat([b["sample_idx"] for b in ds.loader(4, transforms=tf, **kw)]).tolist())
-
-    assert records() == records(level=0) == set(np.flatnonzero((level == 0) & (h == 64) & (w == 64)))
-    assert records(mpp=0.5) == records(level=1)
-    assert records(mpp=0.52) == records(level=1), "within 10% of a stored level"
-    assert records(level=0, full_tiles=False) == set(np.flatnonzero(level == 0))
-    with pytest.raises(TypeError, match="level or mpp"):
-        ds.loader(4, transforms=tf, level=0, mpp=0.5)
-    with pytest.raises(ValueError, match=r"no full tiles at mpp 3.0.*stored \(level, mpp\): \[\(0, 0.25\)"):
-        ds.loader(4, transforms=tf, mpp=3.0)
-
-
-def test_loader_over_a_selected_view_addresses_the_physical_records(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    first_slide = np.flatnonzero(np.asarray(ds.column("slide")) == "slide1")
-    view = ds.select(first_slide.tolist())
-    batches = list(view.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
-    records = torch.cat([b["sample_idx"] for b in batches]).tolist()
-    assert records and set(records) <= set(first_slide.tolist())
-    assert all(b["label"].tolist() == [1] * len(b["label"]) for b in batches)
-
-
-def test_planner_pack_index_is_shared_and_rebuilt_for_a_rewritten_store(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    list(ds.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
-    store = tmp_path / "store"
-    assert not list(store.glob("_pack.*"))
-    indexes = list((tmp_path / "index").glob("*/meta.json"))
-    files = json.loads(indexes[0].read_text())["files"]
-    assert (
-        len(indexes) == 1
-        and files
-        and all(f.startswith(str(store)) and f.endswith((".lance", ".blob")) for f in files)
-    )
-    stamp = indexes[0].stat().st_mtime_ns
-    list(ds.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
-    assert indexes[0].stat().st_mtime_ns == stamp and len(list((tmp_path / "index").glob("*/meta.json"))) == 1
-
-
-# -- paired image + mask views -----------------------------------------------------------------------------------------
-
-
-PAIRED = T.Compose(
-    T.RandomResizedCrop(24, scale=(0.3, 0.9), source=["image", "mask"], interpolation={"mask": "nearest"}),
-    T.Flip(p=0.5, source=["image", "mask"]),
-)
-
-
-def test_paired_loader_runs_the_fused_paired_spatial_view(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    loader = ds.loader(4, transforms=PAIRED, level=0, sampler=Tissue(0.2), batches=2, seed=1)
-    text = str(loader.explain())
-    assert "view stage: FAST[img2d.paired_spatial.cpu]" in text
-    for batch in loader:
-        assert batch["image"].shape == (4, 3, 24, 24) and batch["image"].dtype == torch.float32
-        assert batch["mask"].shape == (4, 24, 24) and batch["mask"].dtype == torch.uint8
-        for mask, label in zip(batch["mask"], batch["label"].tolist()):
-            assert set(mask.unique().tolist()) <= {0, label + 1}, "nearest sampling invents no labels"
-
-
-def test_paired_fused_view_equals_the_reference_view(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    fused = list(ds.loader(4, transforms=PAIRED, level=0, sampler=Tissue(0.2), batches=3, seed=4))
-    reference = list(ds.loader(4, transforms=PAIRED, level=0, sampler=Tissue(0.2), batches=3, seed=4, reference=True))
-    for a, b in zip(fused, reference):
-        assert torch.allclose(a["image"], b["image"], atol=1e-3) and torch.equal(a["mask"], b["mask"])
-
-
-def test_paired_crop_is_the_same_pixels_of_image_and_mask(tmp_path):
-    (rgb, *_), (source_mask, *_) = slide_arrays()
-    ds = build(
-        tmp_path,
-        TileStorage(tile=64, levels=(0,), quality=100),
-        [("s", {"image": rgb, "mask": source_mask, "label": 1})],
-    )
-    crop = T.Compose(T.CenterCrop(32, source=["image", "mask"]))
-    every_tile = coerce_sampler("sequential", num_samples=len(ds))
-    batch = next(iter(ds.loader(len(ds), transforms=crop, level=0, sampler=every_tile, batches=1)))
-    assert batch["mask"].shape == (len(ds), 32, 32)
-    seen_mask = False
-    for rec, (image, mask) in enumerate(zip(batch["image"].numpy(), batch["mask"].numpy())):
-        y, x = ds[rec]["y"] + 16, ds[rec]["x"] + 16
-        assert np.array_equal(mask, source_mask[y : y + 32, x : x + 32]), "mask crop is the source's, pixel for pixel"
-        expected = rgb[y : y + 32, x : x + 32].transpose(2, 0, 1) / 255.0
-        assert np.abs(image - expected).mean() < 0.02
-        seen_mask |= bool(mask.any())
-    assert seen_mask
-
-
 # -- the Tissue sampler -----------------------------------------------------------------------------------------------
 
 
@@ -569,25 +374,3 @@ def test_tissue_sampler_keeps_a_share_of_background():
     assert share == pytest.approx(0.2, abs=0.02)
 
 
-def test_tissue_loader_samples_tissue_not_glass(tmp_path):
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
-    tissue = np.asarray(ds.column("tissue"))
-    tf = T.Compose(T.CenterCrop(32))
-
-    def measured(sampler):
-        got = []
-        for batch in ds.loader(16, transforms=tf, level=0, sampler=sampler, batches=6, seed=0):
-            got += [float((saturation(p.permute(1, 2, 0).numpy()) > 15).mean()) for p in batch["image"]]
-        return np.mean(got)
-
-    assert measured(Tissue(0.6)) > 0.5 > measured(coerce_sampler("uniform"))
-    full = np.flatnonzero(tissue >= 0.6)
-    drawn = [
-        r
-        for b in ds.loader(16, transforms=tf, level=0, sampler=Tissue(0.6), batches=4, seed=1)
-        for r in b["sample_idx"].tolist()
-    ]
-    assert set(drawn) <= set(full.tolist())
-
-
-# -- the Arrow boundary ------------------------------------------------------------------------------------------------

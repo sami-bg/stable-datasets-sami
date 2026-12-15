@@ -37,7 +37,7 @@ class CAMELYON16(BaseDatasetBuilder):
     The dataset is stored as tiles (:class:`~stable_datasets.storage.TileStorage`): 512 x 512 restart-coded JPEG
     tiles of pyramid levels 1-2 (about 0.45 and 0.9 microns per pixel) that hold at least 5% tissue, with the mask
     tiles on the same grid and each tile's tissue fraction. Pass ``storage=TileStorage(...)`` to choose other
-    levels or tile sizes. ``ds.loader(...)`` then decodes only the part of a tile a crop covers, and
+    levels or tile sizes. ``ds.decode_loader(...)`` then decodes only the part of a tile a crop covers, and
     ``sampler=Tissue(...)`` draws tiles of tissue instead of glass.
 
     Download

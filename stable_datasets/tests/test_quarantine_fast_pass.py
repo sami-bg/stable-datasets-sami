@@ -320,15 +320,15 @@ def _canonical_with_a_stored_bad_image(kw, monkeypatch):
 def test_materialize_raise_aborts_on_a_corrupt_image(kw, monkeypatch, tmp_path):
     canonical = _canonical_with_a_stored_bad_image(kw, monkeypatch)
     with pytest.raises(Exception, match="cannot identify|image file is truncated"):
-        canonical.materialize(tmp_path / "m", max_side=16)
+        canonical.materialize(path=tmp_path / "m", max_side=16)
     assert not (tmp_path / "m").exists() and not (tmp_path / "m.tmp").exists()
 
 
 def test_materialize_skip_and_quarantine(kw, monkeypatch, tmp_path):
     canonical = _canonical_with_a_stored_bad_image(kw, monkeypatch)
-    skipped = canonical.materialize(tmp_path / "skip", max_side=16, on_error="skip")
+    skipped = canonical.materialize(path=tmp_path / "skip", max_side=16, on_error="skip")
     assert len(skipped) == 3 and not (tmp_path / "skip" / QUARANTINE_FILE).exists()
-    ds = canonical.materialize(tmp_path / "quarantine", max_side=16, on_error="quarantine")
+    ds = canonical.materialize(path=tmp_path / "quarantine", max_side=16, on_error="quarantine")
     assert len(ds) == 3 and ds._cache_dir == tmp_path / "quarantine"
     assert (tmp_path / "quarantine" / "materialize.json").exists()
     entries = _sidecar(ds)
@@ -340,7 +340,7 @@ def test_materialize_skip_and_quarantine(kw, monkeypatch, tmp_path):
 
 def test_materialize_quarantine_of_an_unbuilt_dataset(kw, monkeypatch, tmp_path):
     monkeypatch.setattr(Scrape, "items", [baseline(0), b"junk", baseline(2)])
-    ds = Scrape(split="train", **kw).materialize(tmp_path / "m", {"max_side": 16}, on_error="quarantine")
+    ds = Scrape(split="train", **kw).materialize({"max_side": 16}, path=tmp_path / "m", on_error="quarantine")
     assert len(ds) == 2 and [e["row"] for e in _sidecar(ds)] == [1]
 
 
@@ -349,7 +349,7 @@ def test_materialize_counts_fast_pass_hits(kw, monkeypatch, tmp_path):
     monkeypatch.setattr(Scrape, "items", items)
     canonical = load_dataset(Scrape, split="train", **kw).download()
     reset_image_prep_stats()
-    ds = canonical.materialize(tmp_path / "m", max_side=64)
+    ds = canonical.materialize(path=tmp_path / "m", max_side=64)
     assert image_prep_stats() == {"passthrough": 4, "recode": 1, "decoded": 2}
     assert ds._backend.take(np.array([0])).rows()[0]["image"] == items[0]
 
@@ -366,7 +366,7 @@ def test_materialize_transient_error_is_retryable(kw, monkeypatch, tmp_path):
         return real(self, raw)
 
     monkeypatch.setattr(ImagePrep, "__call__", sometimes)
-    ds = canonical.materialize(tmp_path / "m", max_side=16, on_error="quarantine")
+    ds = canonical.materialize(path=tmp_path / "m", max_side=16, on_error="quarantine")
     categories = {e["row"]: e["category"] for e in _sidecar(ds)}
     assert categories == {1: "retryable", 2: "permanent", 4: "permanent"}
 
@@ -430,7 +430,7 @@ def test_max_corrupt_ratio_stops_materialize(kw, monkeypatch, tmp_path, small_sa
     monkeypatch.setattr(Scrape, "items", [baseline(i % 4) for i in range(10)] + [b"junk"] * 10 + [baseline(1)] * 10)
     canonical = load_dataset(Scrape, split="train", **kw)
     with pytest.raises(CorruptRatioExceeded):
-        canonical.materialize(tmp_path / "m", max_side=16, on_error="quarantine", max_corrupt_ratio=0.2, workers=1)
+        canonical.materialize(path=tmp_path / "m", max_side=16, on_error="quarantine", max_corrupt_ratio=0.2, workers=1)
     assert not (tmp_path / "m").exists() and not (tmp_path / "m.tmp").exists()
 
 
@@ -523,7 +523,7 @@ def test_retry_from_the_recorded_file_path(kw, monkeypatch, tmp_path):
 
 def test_retry_in_a_materialized_store_prepares_the_recovered_image(kw, monkeypatch, tmp_path):
     canonical = _canonical_with_a_stored_bad_image(kw, monkeypatch)
-    ds = canonical.materialize(tmp_path / "m", max_side=16, on_error="quarantine")
+    ds = canonical.materialize(path=tmp_path / "m", max_side=16, on_error="quarantine")
     entries = _sidecar(ds)
     entries[0]["category"] = "retryable"
     (tmp_path / "m" / QUARANTINE_FILE).write_text("".join(json.dumps(e) + "\n" for e in entries))

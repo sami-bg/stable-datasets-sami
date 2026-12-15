@@ -6,9 +6,24 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.core.schema import Features, Series, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo, Features, Series, Value
+from stable_datasets.storage.rows import RowStorage, write_lance_cache
 from stable_datasets.storage.series_pack import _merge, series_pack
-from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
+
+
+def _make_lance_dataset(tmp_path, features: Features, rows: list[dict]) -> StableDataset:
+    cache_dir = tmp_path / "cache"
+    meta = write_lance_cache(enumerate(rows), features, cache_dir, num_encode_workers=0)
+    opened = open_cache(meta.cache_dir, features)
+    return StableDataset(
+        features=features,
+        info=DatasetInfo(features=features),
+        backend=opened.backend,
+        num_rows=opened.num_rows,
+        storage=RowStorage(),
+    )
 
 
 @pytest.fixture(autouse=True)

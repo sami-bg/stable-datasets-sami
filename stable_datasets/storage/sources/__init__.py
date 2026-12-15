@@ -8,7 +8,7 @@ disk, NFS, an object store, a node cache) is one implementation of this interfac
 
     source = open_source(records.files)      # LocalSource for paths, ObjectSource for s3:// gs:// az:// http(s):// URIs
 
-A source may also offer what a remote one can use, and ``PlanLoader`` calls it when it is there: ``read_into(fid, offset,
+A source may also offer what a remote one can use, and the decode loader calls it when it is there: ``read_into(fid, offset,
 size, buf, dst)`` (read straight into the caller's buffer), ``prefetch(fid, offset, size)`` and ``clear_prefetch()``,
 ``stats() -> SourceStats`` (``explain(analyze=True)`` prints its change over the batches it read) and ``describe()``.
 A wrapper such as :class:`CachedSource` (a node-wide block cache) implements the same methods on top of the source it wraps.
