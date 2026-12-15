@@ -1539,14 +1539,19 @@ def decode_canvas(
 
 
 def _resolve_plan_dct_scales(plan, planner, dct_scale_mode: str) -> np.ndarray:
-    """Resolve per-sample DCT scale denominators ``(B,)`` int32 for a batch plan."""
-    from .jpeg import DCT_SCALE_DENOM, select_dct_scales
+    """Resolve per-sample DCT scale denominators ``(B,)`` int32 for a batch plan.
+
+    ``"auto"`` reads denominators the caller stored on ``plan.dct_scales`` (from :func:`select_dct_scales`). Missing
+    scales stay at full resolution.
+    """
+    from .jpeg import DCT_SCALE_DENOM
 
     n = len(plan)
     if dct_scale_mode == "auto":
-        nd = plan.base.shape[1] // 2
-        base_shapes = plan.base[:, nd:] - plan.base[:, :nd]
-        return select_dct_scales(planner.chain, plan.params, base_shapes)
+        scales = getattr(plan, "dct_scales", None)
+        if scales is None:
+            return np.ones(n, dtype=np.int32)
+        return np.asarray(scales, dtype=np.int32).reshape(-1)
     denom = DCT_SCALE_DENOM[dct_scale_mode]
     return np.full(n, denom, dtype=np.int32)
 
@@ -1571,7 +1576,7 @@ def fast_decode_jpeg_plan(
     prepared: CanvasPlan | None = None,
 ) -> DecodedCanvas:
     """Decode-stage ``FAST`` decode entry point for ``RestartJpeg``: returns a padded :class:`DecodedCanvas`."""
-    from ..transforms.kernels.registry import normalize_device
+    from .registry import normalize_device
 
     if prepared is None:
         prepared = prepare_jpeg_plan(plan, planner, buf, piece_start, dct_scale_mode=dct_scale_mode)
@@ -1604,7 +1609,7 @@ def _make_jpeg_prepare_fn(dct_scale_mode: str):
 
 def register_jpeg_fast_paths() -> None:
     """Register decode-stage ``decode`` entries for ``jpeg-restart`` across exact and reduced DCT scales."""
-    from ..transforms.kernels.registry import cuda_triton_available, register_fast
+    from .registry import cuda_triton_available, register_decode
 
     scale_specs = [
         ("1/1", "canvas", False),
@@ -1615,8 +1620,7 @@ def register_jpeg_fast_paths() -> None:
     ]
 
     for mode, suffix, approx in scale_specs:
-        register_fast(
-            "decode",
+        register_decode(
             "jpeg-restart",
             ("regions", mode),
             "cpu",
@@ -1626,8 +1630,7 @@ def register_jpeg_fast_paths() -> None:
             approximate=approx,
             overwrite=True,
         )
-        register_fast(
-            "decode",
+        register_decode(
             "jpeg-restart",
             ("regions", mode),
             "cuda",
@@ -1638,6 +1641,3 @@ def register_jpeg_fast_paths() -> None:
             available=cuda_triton_available,
             overwrite=True,
         )
-
-
-register_jpeg_fast_paths()

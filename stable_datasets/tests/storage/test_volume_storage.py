@@ -1,5 +1,4 @@
-"""``VolumeStorage``: chunked 3D volumes, selective chunk reads, aligned masks, the ``Foreground`` sampler and the
-``vol3d.chunk_crop_norm`` FAST path. Everything runs offline on synthetic volumes."""
+"""``VolumeStorage``: chunked 3D volumes, aligned masks and the volume readers. Everything runs offline."""
 
 # ruff: noqa: E402  (the imports follow the importorskip checks)
 
@@ -14,21 +13,17 @@ import numpy as np
 import pytest
 
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("zstandard")
 pytest.importorskip("lz4")
 
 import stable_datasets.codecs.volume as volume_codec
 import stable_datasets.codecs.volume_gather as volume_gather
-import stable_datasets.loading.engine as engine
-import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
 from stable_datasets.codecs import VolumeChunks, VolumeData, load_volume
 from stable_datasets.codecs.volume import decode_region, encode_volume, foreground_points
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import DatasetInfo, Features, Volume
-from stable_datasets.loading import Foreground
 from stable_datasets.storage import VolumeStorage
 
 
@@ -106,15 +101,6 @@ def spy_chunk_decodes(monkeypatch, decoder: str) -> list[int]:
     return sizes
 
 
-def origin_of(patch: np.ndarray, record: int) -> tuple[int, ...]:
-    """Where in volume ``record`` a patch of ``volume`` was cut (its first voxel's coordinates)."""
-    return np.unravel_index(int(patch.reshape(-1)[0]), SHAPES[record % len(SHAPES)])
-
-
-def loader(ds, transforms, batch_size=3, **kwargs):
-    return ds.loader(batch_size, transforms=transforms, **kwargs)
-
-
 # -- the layout -------------------------------------------------------------------------------------------------------
 
 
@@ -135,7 +121,7 @@ def test_a_volume_and_its_mask_must_have_the_same_shape(tmp_path):
     rows = [{"image": volume(0), "mask": mask_of(0)[:-1]}]
     ds = build(tmp_path, rows=rows)
     with pytest.raises(ValueError, match="not aligned"):
-        ds.loader(1)
+        next(iter(ds.decode_loader(1)))
 
 
 def test_channelled_volumes(tmp_path):
@@ -143,8 +129,8 @@ def test_channelled_volumes(tmp_path):
     arrays = [np.random.default_rng(i).integers(-1000, 1000, (3, 17, 12, 20)).astype(np.int16) for i in range(3)]
     ds = build(tmp_path, features=features, rows=[{"image": a} for a in arrays])
     np.testing.assert_array_equal(ds[1]["image"], arrays[1])
-    batch = next(iter(loader(ds, T.Compose(T.RandomCrop((8, 8, 8))), batch_size=2, columns=("image",))))
-    assert tuple(batch["image"].shape) == (2, 3, 8, 8, 8)
+    batch = next(iter(ds.decode_loader(2, columns=("image",))))
+    assert tuple(np.asarray(batch["image"]).shape) == (2, 3, 17, 12, 20)
 
 
 # -- resampling and readers -------------------------------------------------------------------------------------------
@@ -268,260 +254,3 @@ def test_nvcomp_missing_falls_back_to_the_cpu_with_one_warning(monkeypatch):
         codec.decode_units(None, [blobs[i] for i in ids], ids, row, box)
 
 
-# -- selective reads --------------------------------------------------------------------------------------------------
-
-
-def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatch, decoder):
-    reads = []
-    real = VolumeChunks.unit_ranges
-
-    def spy(meta, ragged, ragged_off, record, units):
-        start, length = real(meta, ragged, ragged_off, record, units)
-        reads.append(np.asarray(length).copy())
-        return start, length
-
-    monkeypatch.setattr(VolumeChunks, "unit_ranges", staticmethod(spy))
-    decompressed = spy_chunk_decodes(monkeypatch, decoder)
-
-    crop = (8, 8, 8)
-    batch = next(iter(loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=4, seed=3)))
-    touched = 0
-    for rec, patch in zip(batch["sample_idx"].tolist(), batch["image"]):
-        lo = np.array(origin_of(patch[0].numpy(), rec))
-        shape = SHAPES[rec % len(SHAPES)]
-        first, last = lo // 8, (lo + 8 - 1) // 8
-        touched += int(np.prod(last - first + 1)) * 2  # the image's and the mask's chunk of each cell
-        assert last.max() < np.ceil(np.array(shape) / 8).max()
-    total_chunks = sum(int(np.prod(np.ceil(np.array(SHAPES[i % 4]) / 8))) for i in range(4)) * 2
-    assert len(decompressed) == touched < total_chunks
-    assert sum(int(x.sum()) for x in reads) == sum(decompressed), "the bytes read are the chunks decompressed"
-
-
-# -- the loader -------------------------------------------------------------------------------------------------------
-
-
-def test_loader_crops_equal_numpy_slicing_for_every_row(ds):
-    crop = (7, 9, 8)
-    seen = set()
-    for batch in loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=3, seed=1):
-        assert tuple(batch["image"].shape[1:]) == (1, *crop)
-        for rec, image, mask in zip(batch["sample_idx"].tolist(), batch["image"], batch["mask"]):
-            lo = origin_of(image[0].numpy(), rec)
-            box = tuple(slice(a, a + c) for a, c in zip(lo, crop))
-            np.testing.assert_array_equal(image[0].numpy(), volume(rec)[box])
-            np.testing.assert_array_equal(mask[0].numpy(), mask_of(rec)[box])
-            seen.add(rec)
-    assert seen == set(range(8))
-
-
-def test_center_crop_is_the_middle_of_the_volume(ds):
-    batch = next(iter(loader(ds, T.Compose(T.CenterCrop((6, 6, 6), source=["image", "mask"])), batch_size=4)))
-    for rec, image in zip(batch["sample_idx"].tolist(), batch["image"]):
-        shape = np.array(SHAPES[rec % 4])
-        lo = (shape - 6) // 2
-        np.testing.assert_array_equal(image[0].numpy(), volume(rec)[tuple(slice(a, a + 6) for a in lo)])
-
-
-@pytest.mark.parametrize(
-    "tf",
-    [
-        T.Compose(T.CenterCrop((26, 28, 30), source=["image", "mask"])),
-        T.Compose(T.RandomCrop((30, 26, 28), source=["image", "mask"])),
-        T.Compose(
-            T.Flip(p=1, axis=-1, source=["image", "mask"]),
-            T.RandomCrop((44, 26, 22), source=["image", "mask"]),
-            T.Flip(p=1, axis=-3, source=["image", "mask"]),
-            T.Normalize(mean=10.0, std=4.0, source="image"),
-        ),
-    ],
-    ids=["center", "random", "flips+normalize"],
-)
-def test_a_crop_larger_than_the_volume_is_zero_padded_like_the_reference(ds, tf):
-    fast = list(loader(ds, tf, batch_size=4, seed=3))
-    ref = list(loader(ds, tf, batch_size=4, seed=3, reference=True))
-    assert len(fast) == len(ref) == 2
-    for f, r in zip(fast, ref):
-        for key in ("image", "mask"):
-            assert f[key].shape == r[key].shape and f[key].dtype == r[key].dtype
-            assert torch.equal(f[key], r[key]), key
-        assert (f["mask"] == 0).any(), "the padding is zeros"
-
-
-def test_the_fused_crop_kernel_pads_when_the_source_is_smaller_or_empty():
-    from stable_datasets.transforms.kernels.volume import _crop_kernel
-
-    x = torch.arange(2 * 4 * 4 * 4, dtype=torch.float32).reshape(2, 1, 4, 4, 4) + 1
-    r = torch.arange(6)[None].expand(2, 6)
-    valid = (r < 4)[:, :, None, None] & (r < 4)[:, None, :, None] & (r < 4)[:, None, None, :]
-    out = _crop_kernel(x, r, r, r, valid)
-    assert out.shape == (2, 1, 6, 6, 6) and torch.equal(out[..., :4, :4, :4], x) and not out[..., 4:, :, :].any()
-    empty = _crop_kernel(torch.zeros(2, 1, 0, 4, 4), r, r, r, torch.zeros(2, 6, 6, 6, dtype=torch.bool))
-    assert empty.shape == (2, 1, 6, 6, 6) and not empty.any()
-
-
-def test_aligned_volume_and_mask_share_the_crop_and_only_the_image_is_normalized(ds):
-    tf = T.Compose(T.RandomCrop((8, 8, 8), source=["image", "mask"]), T.Normalize(mean=100.0, std=4.0, source="image"))
-    for batch in loader(ds, tf, batch_size=4, seed=5):
-        for rec, image, mask in zip(batch["sample_idx"].tolist(), batch["image"], batch["mask"]):
-            raw = image[0].numpy() * 4.0 + 100.0
-            lo = origin_of(raw, rec)
-            box = tuple(slice(a, a + 8) for a in lo)
-            np.testing.assert_allclose(raw, volume(rec)[box], rtol=1e-6)
-            np.testing.assert_array_equal(mask[0].numpy(), mask_of(rec)[box])
-            assert mask.dtype == torch.uint8
-
-
-def test_workers_and_shuffle_see_the_same_crops(ds):
-    tf = T.Compose(T.RandomCrop((8, 8, 8), source=["image", "mask"]))
-    a = [b["image"] for b in loader(ds, tf, seed=2, shuffle=True)]
-    b = [b["image"] for b in loader(ds, tf, seed=2, shuffle=True, workers=2)]
-    assert len(a) == len(b)
-    for x, y in zip(a, b):
-        torch.testing.assert_close(x, y)
-
-
-def test_a_view_of_the_dataset_loads_only_its_rows(ds):
-    sub = ds.select([5, 1])
-    batch = next(iter(sub.loader(2, transforms=T.Compose(T.CenterCrop((4, 4, 4), source=["image", "mask"])))))
-    assert sorted(batch["sample_idx"].tolist()) == [1, 5]
-
-
-# -- the vol3d.chunk_crop_norm FAST path -----------------------------------------------------------------------------
-
-
-def pipeline():
-    return T.Compose(
-        T.Flip(p=0.5, axis=-1, source=["image", "mask"]),
-        T.RandomCrop((8, 10, 6), source=["image", "mask"]),
-        T.Flip(p=0.5, axis=-3, source=["image", "mask"]),
-        T.Normalize(mean=3.0, std=7.0, source="image"),
-    )
-
-
-def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch, decoder):
-    used = []
-    name = "fused_batch" if decoder == "native" else "execute_regions"
-    real = getattr(engine, name)
-    monkeypatch.setattr(engine, name, lambda *a, **k: (used.append(1), real(*a, **k))[1])
-    fast = list(loader(ds, pipeline(), seed=11, shuffle=True))
-    assert used, "the codec plan ran vol3d.chunk_crop_norm"
-    ref = list(loader(ds, pipeline(), seed=11, shuffle=True, reference=True))
-    assert len(fast) == len(ref) == 3
-    for f, r in zip(fast, ref):
-        torch.testing.assert_close(f["image"], r["image"], atol=1e-5, rtol=0)
-        torch.testing.assert_close(f["mask"], r["mask"], atol=0, rtol=0)
-        assert f["sample_idx"].tolist() == r["sample_idx"].tolist()
-    assert "vol3d.chunk_crop_norm" in loader(ds, pipeline(), seed=11).explain().__str__()
-
-
-def test_flips_are_exact_against_numpy(ds):
-    tf = T.Compose(T.Flip(p=1.0, axis=-1, source="image"), T.CenterCrop((8, 8, 8), source=["image", "mask"]))
-    batch = next(iter(loader(ds, tf, batch_size=2)))
-    plain = next(iter(loader(ds, T.Compose(T.CenterCrop((8, 8, 8), source=["image", "mask"])), batch_size=2)))
-    assert batch["image"].shape == plain["image"].shape
-    torch.testing.assert_close(batch["mask"], plain["mask"])
-    flipped_back = batch["image"].flip(-1)
-    assert not torch.equal(flipped_back, batch["image"])
-
-
-# -- the Foreground sampler -------------------------------------------------------------------------------------------
-
-
-def test_foreground_hits_with_probability_p_and_crops_contain_the_class(ds):
-    p, size = 0.33, (8, 8, 8)
-    tf = T.Compose(T.RandomCrop(size, source=["image", "mask"]))
-    hits = []
-    ld = ds.loader(128, transforms=tf, sampler=Foreground(classes=[1, 2], p=p), seed=7, batches=24)
-    for batch in ld:
-        fg = batch["label"] >= 0
-        hits.extend(fg.tolist())
-        contains = batch["mask"].flatten(1).amax(1) > 0
-        assert contains[fg].all(), "a foreground crop contains a voxel of the class it is centred on"
-        assert set(batch["label"][fg].tolist()) <= {1, 2}
-    share = np.mean(hits)
-    sigma = np.sqrt(p * (1 - p) / len(hits))
-    assert abs(share - p) < max(4 * sigma, 0.02), (share, len(hits))
-
-
-def test_foreground_picks_each_class_and_reads_only_recorded_coordinates(ds, monkeypatch):
-    seen = []
-    real = Volume.decode
-    monkeypatch.setattr(Volume, "decode", lambda self, value: (seen.append(1), real(self, value))[1])
-    ld = ds.loader(
-        64,
-        transforms=T.Compose(T.RandomCrop((8, 8, 8), source=["image", "mask"])),
-        sampler=Foreground(classes=[1, 2], p=1.0),
-        seed=0,
-        batches=4,
-    )
-    labels = torch.cat([b["label"] for b in ld])
-    assert set(labels.tolist()) == {1, 2} and not seen, "no whole volume was decoded"
-
-
-@pytest.mark.parametrize("workers", [0, 2])
-def test_preemption_resume_is_bit_exact_for_foreground_and_epoch_samplers(ds, workers):
-    from stable_datasets.loading import EpochSampler
-
-    tf = T.Compose(T.RandomCrop((6, 6, 6), source=["image", "mask"]), T.Flip(p=0.5, axis=-1, source=["image", "mask"]))
-    makers = {
-        "foreground": lambda: ds.loader(
-            2, transforms=tf, sampler=Foreground(classes=[1, 2], p=0.5), seed=7, batches=5, workers=workers
-        ),
-        "epoch": lambda: ds.loader(
-            3, transforms=tf, sampler=EpochSampler(shuffle=True, seed=3), seed=7, workers=workers
-        ),
-    }
-    for make in makers.values():
-        ref = list(make())
-        first = make()
-        it = iter(first)
-        head = [next(it), next(it)]
-        state = first.state_dict()
-        first.close()
-        resumed = make()
-        resumed.load_state_dict(state)
-        got = head + list(resumed)
-        resumed.close()
-        assert len(got) == len(ref)
-        for a, b in zip(got, ref):
-            assert torch.equal(a["image"], b["image"]) and torch.equal(a["mask"], b["mask"])
-            assert torch.equal(a["sample_idx"], b["sample_idx"])
-
-
-def test_foreground_size_comes_from_the_crop_or_the_argument(ds):
-    only_flip = T.Compose(T.Flip(p=0.5, axis=-1, source=["image", "mask"]))
-    with pytest.raises(ValueError, match="crop size"):
-        ds.loader(2, transforms=only_flip, sampler=Foreground(classes=[1]))
-    ld = ds.loader(
-        2,
-        transforms=T.Compose(T.CenterCrop((6, 6, 6), source=["image", "mask"])),
-        sampler=Foreground([1], size=(6, 6, 6)),
-    )
-    assert tuple(next(iter(ld))["image"].shape) == (2, 1, 6, 6, 6)
-
-
-# -- builders, boundary -----------------------------------------------------------------------------------------------
-
-
-def test_kits23_reads_a_case_folder_and_explains_the_manual_download(tmp_path):
-    nib = pytest.importorskip("nibabel")
-    from stable_datasets.images import KiTS23
-
-    root = tmp_path / "kits23" / "dataset"
-    for name in ("case_00001", "case_00000"):
-        (root / name).mkdir(parents=True)
-        nib.save(nib.Nifti1Image(volume(0).astype(np.int16), np.eye(4)), str(root / name / "imaging.nii.gz"))
-        nib.save(nib.Nifti1Image(mask_of(0), np.eye(4)), str(root / name / "segmentation.nii.gz"))
-    (root / "case_00002").mkdir()  # no files: skipped
-    builder = object.__new__(KiTS23)
-    KiTS23.__init__(builder)
-    assert list(builder.info.features) == ["image", "mask", "case"]
-    assert isinstance(builder.info.features["mask"], Volume) and builder.info.features["mask"].kind == "label"
-    keys = [k for k, _ in builder._iter_examples(root)]
-    assert keys == ["case_00000", "case_00001"]
-
-    from stable_datasets.images.kits23 import _find_dataset
-
-    assert _find_dataset(tmp_path) == root
-    with pytest.raises(FileNotFoundError, match="kits23_download_data"):
-        _find_dataset(tmp_path / "empty")

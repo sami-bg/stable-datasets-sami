@@ -1,8 +1,8 @@
 """Video: the prep that writes a clip store's bytes, and the planner codecs that read them.
 
-    VideoPrep.prepare("clip.mkv", short_edge=256, fps=8)                 # MP4 bytes, "fast": a keyframe every 16
-    VideoPrep.prepare("clip.mkv", preset="compact", short_edge=256)      # High profile (B-frames), a keyframe every 32
-    VideoPrep.prepare("clip.mkv", codec="jpeg", short_edge=256)          # one restart-coded JPEG per frame
+    VideoPrep.prepare("clip.mkv", short_edge_px=256, fps=8)                    # baseline MP4, a keyframe every 16
+    VideoPrep.prepare("clip.mkv", profile="high", short_edge_px=256)          # High profile, a keyframe every 32
+    VideoPrep.prepare("clip.mkv", codec="jpeg", short_edge_px=256)            # one restart-coded JPEG per frame
 
 The options are those of :class:`~stable_datasets.storage.VideoStorage`, which builds a whole dataset's video store
 the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs ``torchcodec`` and, for
@@ -10,9 +10,9 @@ MP4, ``ffmpeg``; reading MP4 clips on the CPU needs ``av``.
 
 ``H264``, ``Mp4Clips`` and ``JpegFrames`` are the codecs of those stores. A record is a whole video and a sampled region
 is a clip: a codec with ``lead_dims = 1`` has shapes ``(frames, height, width)`` and units that are frames (``H264``, a
-``"fast"`` store: each frame with the frames of its GOP before it, since a frame needs its keyframe; ``JpegFrames``: each
+baseline store: each frame with the frames of its GOP before it, since a frame needs its keyframe; ``JpegFrames``: each
 MCU of each frame, so a sparse spatial and temporal region decodes only the frames and blocks it touches) or the whole
-video (``Mp4Clips``, a ``"compact"`` store: B-frames reorder its samples, so a clip decodes by seeking in the MP4).
+video (``Mp4Clips``, a high-profile store: B-frames reorder its samples, so a clip decodes by seeking in the MP4).
 """
 
 from __future__ import annotations
@@ -36,28 +36,28 @@ except ImportError:
     numba = None
 
 
-CODECS = ("h264", "jpeg")  # VideoStorage.codec; a "compact" h264 store is read by the planner's Mp4Clips
+CODECS = ("h264", "jpeg")  # VideoStorage.codec; a high-profile h264 store is read by Mp4Clips
 
 
 @dataclass(frozen=True)
 class VideoPrep(Prep):
-    """codec: ``"h264"`` or ``"jpeg"``. preset: ``"fast"`` or ``"compact"`` (see ``VideoStorage``). fps: frames kept
-    per second (None: all). short_edge: the short edge in pixels. keyint, crf, profile: frames between MP4 keyframes,
-    libx264 quality and H.264 profile, overriding the preset's (they hold the values in effect once built). quality:
-    JPEG quality (``"jpeg"``). canvas: the MP4's coded size (``"auto"``: 16:9 at the short edge; (H, W); None: each
-    video's own)."""
+    """codec: ``"h264"`` or ``"jpeg"``. profile: ``"baseline"`` or ``"high"`` (see ``VideoStorage``). fps: frames kept
+    per second (None: all). short_edge_px: the short edge in pixels. keyint, crf: frames between MP4 keyframes and
+    libx264 quality, overriding the profile's (they hold the values in effect once built). quality: JPEG quality.
+    restart_interval: MCUs per JPEG restart marker. canvas: the MP4's coded size (``"auto"``: 16:9 at the short edge;
+    (H, W); None: each video's own)."""
 
     feature = "Video"
     stored_format = "raw"
 
     codec: str = "h264"
-    preset: str = "fast"
+    profile: str = "baseline"
     fps: float | None = None
-    short_edge: int | None = None
+    short_edge_px: int | None = None
     keyint: int | None = None
     crf: int | None = None
-    profile: str | None = None
     quality: int = 90
+    restart_interval: int = 1
     canvas: str | tuple[int, int] | None = "auto"
 
     def __post_init__(self):
@@ -66,12 +66,12 @@ class VideoPrep(Prep):
             object.__setattr__(self, "canvas", tuple(self.canvas))
         if self.fps is not None and not self.fps > 0:
             raise ValueError(f"fps must be positive, got {self.fps!r}")
-        if self.short_edge is not None and not (isinstance(self.short_edge, int) and self.short_edge >= 1):
-            raise ValueError(f"short_edge must be a positive int, got {self.short_edge!r}")
+        if self.short_edge_px is not None and not (isinstance(self.short_edge_px, int) and self.short_edge_px >= 1):
+            raise ValueError(f"short_edge_px must be a positive int, got {self.short_edge_px!r}")
         if not (isinstance(self.quality, int) and 1 <= self.quality <= 100):
             raise ValueError(f"quality must be an int in [1, 100], got {self.quality!r}")
-        storage = self.storage()  # the VideoStorage checks the rest and resolves the preset
-        for key in ("keyint", "crf", "profile"):
+        storage = self.storage()
+        for key in ("keyint", "crf", "profile", "restart_interval"):
             object.__setattr__(self, key, getattr(storage, key))
 
     def storage(self):
@@ -80,21 +80,21 @@ class VideoPrep(Prep):
 
         return VideoStorage(
             codec=self.codec,
-            preset=self.preset,
+            profile=self.profile,
             fps=self.fps,
-            short_edge=self.short_edge,
+            short_edge_px=self.short_edge_px,
             crf=self.crf,
             keyint=self.keyint,
-            profile=self.profile,
             canvas=self.canvas,
             quality=self.quality,
+            restart_interval=self.restart_interval,
         )
 
     def __call__(self, raw):
         from ..storage._mp4_store import default_canvas
         from ..storage._video_build import encode_video
 
-        canvas = default_canvas(self.short_edge) if self.canvas == "auto" else self.canvas
+        canvas = default_canvas(self.short_edge_px) if self.canvas == "auto" else self.canvas
         mp4 = {
             "crf": self.crf,
             "keyint": self.keyint,
@@ -103,7 +103,16 @@ class VideoPrep(Prep):
         }
         with tempfile.TemporaryDirectory() as tmp:
             path = str(raw) if isinstance(raw, str | Path) else _write(tmp, raw)
-            task = (0, path, self.short_edge, self.fps, self.quality, 1, mp4 if self.codec == "h264" else None)
+            task = (
+                0,
+                path,
+                self.short_edge_px,
+                self.fps,
+                self.quality,
+                1,
+                mp4 if self.codec == "h264" else None,
+                self.restart_interval,
+            )
             _, out, error = encode_video(task)
         if error is not None:
             raise RuntimeError(f"preparing the video failed: {error}")
@@ -404,8 +413,7 @@ def decode_mp4_planes(data, frames, keyint: int = 1) -> dict:
 
 
 class Mp4Clips:
-    """The High-profile H.264 MP4 of a ``"compact"`` video store (``VideoStorage(preset="compact")``): a record is a
-    video, its one unit is the whole MP4.
+    """The High-profile H.264 MP4 of a ``profile="high"`` video store: a record is a video, its one unit is the whole MP4.
 
     B-frames reorder the samples and the store keeps no slice index, so a frame is not addressable in bytes: a clip
     reads its whole video and decodes the frames it needs (PyAV on the CPU; ``NvdecPool`` on a CUDA device) by seeking
@@ -420,8 +428,8 @@ class Mp4Clips:
 
     @staticmethod
     def prepare(raw, **opts) -> bytes:
-        """``raw`` as the MP4 a compact store holds (see :class:`VideoPrep`)."""
-        return VideoPrep(codec="h264", **{"preset": "compact", **opts})(raw)
+        """``raw`` as the MP4 a high-profile store holds (see :class:`VideoPrep`)."""
+        return VideoPrep(codec="h264", **{"profile": "high", **opts})(raw)
 
     def decode_signature(self) -> tuple[str, ...]:
         return ("clips",)

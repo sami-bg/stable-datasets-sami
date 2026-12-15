@@ -12,20 +12,15 @@ def _np(f):
 
 
 def decode_resized(jpeg, height, width):
-    """One frame (bytes or uint8 array) -> uint8 (height, width, 3): libjpeg-turbo decode (torchvision; PIL for what
-    it cannot read, e.g. CMYK or PNG) and antialiased bilinear resize."""
+    """One frame (bytes or uint8 array) -> uint8 (height, width, 3): PIL decode and antialiased bilinear resize."""
     import io
 
     import torch
     import torch.nn.functional as F
-    from torchvision.io import ImageReadMode, decode_image
+    from PIL import Image
 
-    try:
-        x = decode_image(torch.frombuffer(bytearray(_np(jpeg)), dtype=torch.uint8), mode=ImageReadMode.RGB)
-    except RuntimeError:
-        from PIL import Image
-
-        x = torch.from_numpy(np.array(Image.open(io.BytesIO(bytes(_np(jpeg)))).convert("RGB"))).permute(2, 0, 1)
+    image = Image.open(io.BytesIO(bytes(_np(jpeg)))).convert("RGB")
+    x = torch.from_numpy(np.asarray(image)).permute(2, 0, 1)
     if tuple(x.shape[1:]) != (height, width):
         x = F.interpolate(
             x[None].contiguous(memory_format=torch.channels_last),

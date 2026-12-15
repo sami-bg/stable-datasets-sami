@@ -5,7 +5,7 @@
     table = read_row_group(pf, 3, ["image", "label"])
     rows = take_rows(table, [0, 5, 9])           # python dicts of stored values (HF ``{bytes, path}`` structs unwrapped)
 
-What leaves the module is numbers, bytes, strings and lists: ``stable_datasets.loading.shards`` never sees an Arrow
+What leaves the module is numbers, bytes, strings and lists: callers never see an Arrow
 object. A shard on local disk is opened by path; one in an object store through a ``RangeFile``, so a row group costs
 the byte ranges of the column chunks it holds and the footer one request.
 """

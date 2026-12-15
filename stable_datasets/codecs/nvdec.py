@@ -1,4 +1,4 @@
-"""``NvdecPool``: NVDEC decoding of whole-MP4 clips (the ``"compact"`` video store) on a pool of Python threads.
+"""``NvdecPool``: NVDEC decoding of whole-MP4 clips (the high-profile video store) on a pool of Python threads.
 
 A single NVDEC decoder is latency bound: one thread that opens a video, decodes its frames and copies them out leaves
 the hardware engines idle most of the time. The pool keeps up to ``MAX_THREADS`` (16) clips in flight instead, each
@@ -230,7 +230,7 @@ def active_pools() -> list[NvdecPool]:
 
 
 def close_pools() -> None:
-    """Shut down every pool of this process (``PlanLoader.close()``); a later decode makes a new one."""
+    """Shut down every pool of this process; a later decode makes a new one."""
     with _pools_lock:
         pools = list(_pools.values())
         _pools.clear()

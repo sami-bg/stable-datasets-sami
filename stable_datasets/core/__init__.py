@@ -1,11 +1,9 @@
-"""Core: the dataset class, schema and feature types, builders, caching, materialization and loading entry points.
+"""Core: the dataset class, schema and feature types, builders, caching and materialization.
 
-Everything here is re-exported by ``stable_datasets``. ``core`` imports ``storage`` and ``codecs`` (neither needs
-torch); ``transforms`` and ``loading`` are imported on first use, so importing ``stable_datasets.core`` stays light.
+Everything here is re-exported by ``stable_datasets``. ``core`` imports ``storage`` and ``codecs``.
 """
 
 from . import features
-from .auto import infer_storage
 from .dataset import StableDataset, StableDatasetDict
 from .fallbacks import PerformanceWarning
 from .load import load_dataset
@@ -66,6 +64,5 @@ __all__ = [
     "VideoRef",
     "VideoStorage",
     "features",
-    "infer_storage",
     "load_dataset",
 ]

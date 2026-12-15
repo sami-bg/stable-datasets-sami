@@ -45,16 +45,13 @@ assert "torch" not in sys.modules
         "stable_datasets.core",
         "stable_datasets.storage",
         "stable_datasets.codecs",
-        "stable_datasets.transforms",
         "stable_datasets.loading",
         "stable_datasets.codecs.gpu_jpeg",
         "stable_datasets.codecs.gpu_h264",
         "stable_datasets.codecs.video_decode",
-        "stable_datasets.transforms.kernels",
-        "stable_datasets.transforms.kernels.views",
         "stable_datasets.storage.backends",
         "stable_datasets.storage.sources",
-        "stable_datasets.loading.tuning",
+        "stable_datasets.loading.decode_loader",
     ],
 )
 def test_each_subpackage_imports_first_in_a_fresh_interpreter(module):
@@ -67,11 +64,8 @@ def test_star_import_works_without_torch():
         + """
 namespace = {}
 exec("from stable_datasets import *", namespace)
-assert "StableDataset" in namespace and "auto_tune" in namespace and "write_lance" in namespace
-assert "DatasetMixer" not in namespace and "stream_shards" not in namespace
-assert "PlanLoader" not in namespace and "MixedLoader" not in namespace
-for name in ("transforms", "ClipWindows", "FusionBreakWarning", "ShmHeadroomWarning", "CompileFallbackWarning"):
-    assert name in namespace, name
+assert "StableDataset" in namespace and "write_lance" in namespace and "DecodeLoader" in namespace
+assert "ClipWindows" in namespace
 for name in ("Storage", "RowStorage", "ResizedImageStorage", "TileStorage", "VolumeStorage", "VideoStorage"):
     assert name in namespace, name
 assert "torch" not in sys.modules
@@ -87,23 +81,11 @@ def test_star_import_and_dir_list_the_lazy_names_with_torch():
 
     namespace = {}
     exec("from stable_datasets import *", namespace)
-    lazy = {
-        "DatasetMixer",
-        "stream_shards",
-        "auto_tune",
-        "write_lance",
-        "PlanLoader",
-        "MixedLoader",
-        "ClipWindows",
-        "FusionBreakWarning",
-        "ShmHeadroomWarning",
-        "CompileFallbackWarning",
-        "transforms",
-    }
-    assert lazy <= set(namespace) and lazy <= set(dir(stable_datasets))
+    exported = {"write_lance", "DecodeLoader", "ClipWindows"}
+    assert exported <= set(namespace) and exported <= set(dir(stable_datasets))
     assert set(stable_datasets.__all__) <= set(namespace) | {"__builtins__"}
-    assert namespace["PlanLoader"] is loading.PlanLoader and namespace["MixedLoader"] is loading.MixedLoader
-    assert namespace["transforms"].FusionBreakWarning is namespace["FusionBreakWarning"]
+    assert namespace["DecodeLoader"] is loading.DecodeLoader
+    assert namespace["ClipWindows"] is loading.ClipWindows
     assert set(loading.__all__) <= set(dir(loading)) and set(storage.__all__) <= set(dir(storage))
 
 
@@ -111,7 +93,7 @@ def test_the_two_most_used_calls_are_annotated():
     from stable_datasets import StableDataset, StableDatasetDict
     from stable_datasets.core.utils import BaseDatasetBuilder
 
-    assert StableDataset.loader.__annotations__["return"] == "PlanLoader"
+    assert "decode_loader" in StableDataset.__dict__
     assert BaseDatasetBuilder.__new__.__annotations__["return"] == StableDataset | StableDatasetDict
     overloads = getattr(typing, "get_overloads", None)
     if overloads is not None:  # Python 3.11+

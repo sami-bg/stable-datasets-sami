@@ -1,10 +1,9 @@
 """Text and chunked pre-tokenized 1D sequence feature codecs.
 
 - :class:`Text`: raw UTF-8 text column (captions, transcripts, QA, documents) that travels cleanly
-  through ``Storage``, ``PlanLoader``, and multimodal dict collation without breaking vision/audio fusion.
+  through ``Storage`` and dict collation alongside image, video and audio columns.
 - :class:`Tokens`: chunked pre-tokenized 1D integer token array (``uint16``, ``uint32``, ``int32``, ``int64``)
-  encoded via :mod:`stable_datasets.codecs.chunks` so long token streams support 1D partial chunk reads
-  through :class:`~stable_datasets.transforms.Regions` and :class:`~stable_datasets.loading.Planner`.
+  encoded via :mod:`stable_datasets.codecs.chunks` so long token streams support 1D partial chunk reads.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ class Text(FeatureType):
 
     Always decodes to Python ``str`` (or ``None`` for null entries) across ``default``, ``numpy``,
     ``torch``, and ``raw`` formats so text columns pass cleanly alongside image/video/audio tensors
-    through ``Storage``, ``PlanLoader``, and dict collation.
+    through ``Storage`` and dict collation.
     """
 
     def __init__(self, *, large: bool = True, encoding: str = "utf-8"):

@@ -8,7 +8,6 @@ import io
 import os
 import threading
 import time
-import types
 import warnings
 
 import numpy as np
@@ -16,19 +15,21 @@ import pytest
 import torch
 from PIL import Image
 
-import stable_datasets
 from stable_datasets import PerformanceWarning, load_dataset
-from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats, video_decode
+from stable_datasets.codecs import (
+    ImagePrep,
+    image_prep_stats,
+    jpeg_restart,
+    registry,
+    reset_image_prep_stats,
+    video_decode,
+)
 from stable_datasets.codecs import volume as volume_codec
 from stable_datasets.core import _native
 from stable_datasets.core._native import HelperUnavailableError
 from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
-from stable_datasets.loading import EpochSampler, PlanLoader, Planner
 from stable_datasets.storage.sources import LocalSource, preads
 from stable_datasets.tests.test_quarantine_fast_pass import Scrape, baseline, progressive, restart_coded, rotated
-from stable_datasets.transforms import Compose, Normalize, RandomCrop
-from stable_datasets.transforms.kernels import registry, trailing
-from stable_datasets.transforms.kernels.views import runners
 
 
 def messages(rec):
@@ -327,60 +328,47 @@ def test_a_missing_helper_stops_materialize_instead_of_dropping_every_image(
     canonical = load_dataset(Scrape, split="train", **kw).download()
     no_compiler()
     with pytest.raises(HelperUnavailableError, match="install a C compiler"):
-        canonical.materialize(tmp_path / "q", max_side=16, on_error=on_error)
+        canonical.materialize(path=tmp_path / "q", max_side=16, on_error=on_error)
 
 
 # ---- GPU / codec accelerator fallbacks ----------------------------------------------------------------------------
 
 
-def test_unavailable_fast_entry_warns_once_with_the_reason():
-    entry = registry.register_fast(
-        "decode",
+def test_unavailable_decode_entry_warns_once_with_the_reason():
+    entry = registry.register_decode(
         "test-codec",
         ("sig",),
         "cuda",
         name="test.gpu_decode",
         fn=lambda *a, **k: None,
         available=lambda: False,
+        overwrite=True,
     )
     try:
         with pytest.warns(PerformanceWarning, match=r"test\.gpu_decode") as rec:
-            sel = registry.select_fast("decode", "test-codec", "sig", "cuda")
+            sel = registry.select_decode("test-codec", ("sig",), "cuda")
         assert not sel.matched and "unavailable" in sel.fallback_reason
         assert len(messages(rec)) == 1
-        assert "CUDA" in messages(rec)[0] or "Triton" in messages(rec)[0]
         with warnings.catch_warnings():
             warnings.simplefilter("error", PerformanceWarning)
-            registry.select_fast("decode", "test-codec", "sig", "cuda")
-        assert "fast:test.gpu_decode" in active_fallbacks()
+            registry.select_decode("test-codec", ("sig",), "cuda")
+        assert "decode:test.gpu_decode" in active_fallbacks()
     finally:
-        registry.FAST.pop((entry.stage, entry.codec, entry.signature, entry.device), None)
+        registry.DECODE.pop(entry.key, None)
 
 
 @pytest.mark.skipif(torch.cuda.is_available(), reason="needs a host without CUDA")
-def test_a_cuda_loader_selection_on_a_cpu_host_warns_for_each_builtin_gpu_path_once():
-    cuda = registry.list_fast(device="cuda")
+def test_a_cuda_decoder_on_a_cpu_host_warns_for_each_builtin_gpu_path_once():
+    cuda = registry.list_decode(device="cuda")
     assert cuda
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         for _ in range(2):
-            for e in cuda:
-                registry.select_fast(e.stage, e.codec, e.signature, "cuda")
-    names = {e.name for e in cuda if e.available is not None}
+            for entry in cuda:
+                registry.select_decode(entry.codec, entry.signature, "cuda")
+    names = {entry.name for entry in cuda if entry.available is not None}
     assert len(messages(rec)) == len(names)
-    assert all("no CUDA device" in m and "GPU node" in m for m in messages(rec))
-
-
-def test_missing_triton_warns_once_for_cuda_view_tensors(monkeypatch):
-    monkeypatch.setattr(runners, "triton", None)
-    on_gpu, on_cpu = types.SimpleNamespace(is_cuda=True), types.SimpleNamespace(is_cuda=False)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", PerformanceWarning)
-        assert runners._triton_on(on_cpu) is False
-    with pytest.warns(PerformanceWarning, match="Triton is not installed") as rec:
-        assert runners._triton_on(on_gpu) is False
-        assert runners._triton_on(on_gpu) is False
-    assert len(messages(rec)) == 1 and "pip install triton" in messages(rec)[0]
+    assert all("no CUDA device" in message and "GPU node" in message for message in messages(rec))
 
 
 def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):
@@ -407,75 +395,3 @@ def test_nvcomp_decompression_falls_back_to_the_cpu_with_one_warning(monkeypatch
     assert len(messages(rec)) == 1 and "nvidia-nvcomp" in messages(rec)[0]
 
 
-def test_compile_and_c_helper_fallbacks_are_deduplicated_performance_warnings():
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        for name in ("f", "f", "g"):
-            trailing._warn_fallback(f"compile_custom_ops: torch compile of '{name}' failed (boom); running it eagerly")
-    assert [issubclass(w.category, stable_datasets.transforms.CompileFallbackWarning) for w in rec] == [True, True]
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        _native.fallback("what runs slower", OSError("boom"))
-        _native.fallback("what runs slower", OSError("boom"))
-    assert len(messages(rec)) == 1 and "boom" in messages(rec)[0]
-
-
-# ---- explain() ----------------------------------------------------------------------------------------------------
-
-
-def make_loader(records):
-    from stable_datasets.codecs import RestartJpeg
-
-    chain = Compose(RandomCrop(16), Normalize())
-    planner = Planner(RestartJpeg(), records, chain, sampler=EpochSampler(len(records), shuffle=False), gap=16)
-    return PlanLoader(planner, LocalSource(records.files), batch_size=len(records), seed=1)
-
-
-@pytest.fixture
-def records(tmp_path):
-    pytest.importorskip("numba")
-    from stable_datasets.tests.kernels.test_fast_equivalence import build_heterogeneous_jpeg_store
-
-    return build_heterogeneous_jpeg_store(tmp_path)[0]
-
-
-def test_explain_lists_the_fallbacks_active_in_one_place(records, no_compiler):
-    loader = make_loader(records)
-    assert "fallbacks" not in str(loader.explain()) and loader.explain().fallbacks == ()
-    no_compiler()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerformanceWarning)
-        warn_once(
-            "fast:demo.gpu_view",
-            "FAST path 'demo.gpu_view' is unavailable (Triton is not installed)",
-            fix="pip install triton",
-        )
-        report = loader.explain(analyze=True)
-    assert [k for k, _ in report.fallbacks] == [
-        "fast:demo.gpu_view",
-        "native:pread_many",
-        "native:jpeg_restart:decode",
-    ]
-    text = str(report)
-    assert "fallbacks (3): slower paths active in this process (PerformanceWarning)" in text
-    assert "- [fast:demo.gpu_view] FAST path 'demo.gpu_view' is unavailable" in text
-    assert "- [native:pread_many] batched reads run on a Python os.pread thread pool" in text
-    assert "- [native:jpeg_restart:decode] decoding restart-coded JPEGs on the CPU runs in numpy" in text
-    assert "install a C compiler" in text
-    assert "stable_datasets: " not in text
-    assert report.analyze is not None and report.analyze.read_calls > 0
-
-
-def test_loader_batches_are_identical_with_the_pread_fallback(records, no_compiler):
-    if not c_helpers_built():
-        pytest.skip("needs the C helpers as the reference")
-    want = next(iter(make_loader(records)))
-    no_compiler()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerformanceWarning)
-        got = next(iter(make_loader(records)))
-    assert "native:pread_many" in active_fallbacks()
-    assert set(got) == set(want)
-    for k in want:
-        if isinstance(want[k], torch.Tensor):
-            torch.testing.assert_close(got[k], want[k], rtol=0, atol=0)

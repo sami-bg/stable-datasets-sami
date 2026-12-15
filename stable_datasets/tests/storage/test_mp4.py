@@ -38,7 +38,7 @@ def store(tmp_path_factory):
         )  # fmt: skip
         videos.append(p)
     out = str(d / "v.lance")
-    s = build_store(videos, out, short_edge=97, fps=7.5, format="mp4", cpu=2, nice=0, columns={"label": [3, 4, 5]})
+    s = build_store(videos, out, short_edge_px=97, fps=7.5, format="mp4", cpu=2, nice=0, columns={"label": [3, 4, 5]})
     assert s["videos"] == 3 and not s["failed"]
     return out, videos
 

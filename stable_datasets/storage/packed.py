@@ -1,16 +1,16 @@
 """The planner's view of a store's restart-coded JPEG column: where each image's bytes are, and a per-node
 :class:`~stable_datasets.storage.record_index.RecordIndex` of the images' header facts and MCU units.
 
-    records = packed_records(dataset, "image")      # loading.Records for Planner(RestartJpeg(), records, ...)
-    loader = pack_loader(dataset, "image", 64, transforms=chain)       # a PlanLoader over them
+    records = packed_records(dataset, "image")
+    session = image_session(dataset, "image")
 
-The planner addresses an image by byte offset. A blob-encoded column (what ``ResizedImageStorage`` and ``TileStorage``
+Images are addressed by byte offset. A blob-encoded column (what ``ResizedImageStorage`` and ``TileStorage``
 write) keeps every image whole at a known position of the Lance data files, so the records point into those files and
 nothing is copied: the first call only reads the images once, to build the index (header facts, MCU segment lengths).
 A plain binary column has no such addresses, so its first call also packs the images, back to back, into
 ``_pack.<column>.<id>.bin`` next to the Lance dataset (a second copy of the column; ``<id>`` names the Lance data
 files, so a rewritten store gets a new pack); write the store with ``ResizedImageStorage`` to avoid it. The index is
-built once per node and memory-mapped by every loader process (``$SDS_INDEX_DIR``, else ``/dev/shm`` when it fits).
+built once per node and memory-mapped by every process (``$SDS_INDEX_DIR``, else ``/dev/shm`` when it fits).
 """
 
 from __future__ import annotations
@@ -29,17 +29,15 @@ _SCAN_ROWS = 512  # images read at a time to build an index over blobs
 INDEX_OWNER = "_records."  # a node index over blobs is owned by "<store>/_records.<column>"
 
 
-def pack_loader(
+def image_session(
     dataset,
     column: str,
-    batch_size: int,
     *,
-    transforms=None,
     rows=None,
     tissue=None,
     label: str | None = "label",
     sampler=None,
-    shuffle: bool = False,
+    shuffle: bool | str = False,
     seed: int = 0,
     epoch: int = 0,
     rank: int | None = None,
@@ -55,32 +53,23 @@ def pack_loader(
     shuffle_options: dict | None = None,
     **kwargs,
 ):
-    """A :class:`~stable_datasets.loading.PlanLoader` over the restart-coded JPEG ``column`` through the planner
-    (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths and partial-MCU decoding apply. It samples
-    ``rows`` (physical rows; default every row of the dataset's view) with their ``tissue`` fractions, if given.
-    Batches hold the image (key ``column``), ``label`` (that column of the dataset, if it is numeric) and the physical
-    row, ``sample_idx``.
+    """A decode session over the restart-coded JPEG ``column``.
 
-    ``remote``: where :func:`stage_pack` put the pack (``"s3://bucket/ds"``, or a key prefix inside ``store``). The
-    pack's bytes are then read with range GETs by an :class:`~stable_datasets.storage.sources.ObjectSource`
-    (``source_options``: its arguments; ``store``, ``storage_options``: see there) instead of from local disk; the
-    node still reads the dataset's own (small) label columns.
-
-    ``cache_dir``: a node-local directory (NVMe, ``/dev/shm``) for a :class:`~stable_datasets.storage.sources.CachedSource` block
-    cache between the loader and the pack (``cache_options``: its arguments, e.g. ``cache_limit``, ``block_size``,
-    ``mode``); every process of the node shares it. ``shuffle`` is ``False``, ``True`` / ``"uniform"`` (a uniform
-    permutation of each epoch), ``"windowed"`` (locality-aware: each node reads about ``1 / nodes`` of the pack and a few
-    shards at a time) or ``"auto"`` (windowed when the pack is bigger than the cache); ``shuffle_options``: ``shard_bytes``
-    (the pack's byte range one shard covers), ``num_streams``, ``window``, ``ranks_per_node``."""
+    It samples ``rows`` (physical rows; default every row of the dataset's view) with their ``tissue`` fractions, if
+    given. ``remote`` is where :func:`stage_pack` put the pack. ``cache_dir`` is a node-local block cache.
+    ``shuffle`` is ``False``, ``True`` / ``"uniform"``, ``"windowed"`` or ``"auto"``.
+    """
     from ..codecs import RestartJpeg
-    from ..loading import PlanLoader, Planner, SamplingIndex, coerce_sampler
+    from ..loading.decode_loader import DecodeSession
     from ..loading.locality import layout_from_records, source_bytes
+    from ..loading.sampling import SamplingIndex, coerce_sampler
     from .sources import CachedSource, open_source
 
+    del kwargs
     if remote is None:
         records = packed_records(dataset, column)
     else:
-        from ..loading import Records
+        from ..loading.plan import Records
 
         index = RecordIndex.open_remote(remote, store=store, storage_options=storage_options)
         records = Records.from_index(index, _META)
@@ -126,18 +115,7 @@ def pack_loader(
         dataset_bytes=lambda: source_bytes(source),
         **options,
     )
-    chain = dataset._transform if transforms is None else transforms
-    planner = Planner(RestartJpeg(dct_scale=dct_scale or "1/1"), records, chain, index=index, sampler=resolved)
-    return PlanLoader(
-        planner,
-        source,
-        batch_size,
-        seed=seed,
-        epoch=epoch,
-        key=column,
-        drop_last=drop_last,
-        **kwargs,
-    )
+    return DecodeSession(RestartJpeg(dct_scale=dct_scale or "1/1"), records, index, source, resolved, column)
 
 
 def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: dict | None = None, **options):
@@ -145,7 +123,7 @@ def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: 
     ``"az://..."``, or a key prefix inside an ``obstore`` ``store``), the index's ``meta.json`` last, and return what
     was written (:class:`~stable_datasets.storage.sources.Staged`). The bytes are the Lance data files the index points
     into (``dest/data/...``), or the pack of a plain column; the index is built first if the node has none. Read it back
-    with ``pack_loader(dataset, column, ..., remote=dest)``. ``options``: :func:`~stable_datasets.storage.sources.stage_files`'
+    with ``image_session(dataset, column, remote=dest)``. ``options``: :func:`~stable_datasets.storage.sources.stage_files`'
     ``chunk_size``, ``max_concurrency``, ``retries`` ... ."""
     index = packed_records(dataset, column).source[0]
     root = index.meta.get("lance")
@@ -155,7 +133,7 @@ def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: 
 
 
 def packed_records(dataset, column: str):
-    """The planner's :class:`~stable_datasets.loading.Records` of the restart-coded JPEG ``column`` of every physical
+    """The :class:`~stable_datasets.loading.plan.Records` of the restart-coded JPEG ``column`` of every physical
     row of the Lance store ``dataset`` reads: pointing into its Lance data files when the column is blob-encoded,
     else into a pack of it."""
     from ..loading import Records
@@ -163,7 +141,7 @@ def packed_records(dataset, column: str):
     cache = dataset._cache_dir
     dataset_of = getattr(dataset._backend, "_dataset", None)
     if cache is None or dataset_of is None:
-        raise ValueError("the planner loader needs a dataset read from a store on local disk")
+        raise ValueError("a packed image session needs a dataset read from a store on local disk")
     files = ",".join(d.path for f in dataset_of.get_fragments() for d in f.data_files())
     stamp = hashlib.sha1(f"{dataset_of.version}:{files}".encode()).hexdigest()[:12]
     nbytes = dataset._backend.num_rows * (80 + 2 * _units_per_row(dataset, column))

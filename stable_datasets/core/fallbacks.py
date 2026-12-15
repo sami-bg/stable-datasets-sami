@@ -2,7 +2,7 @@
 
 A native helper that could not be built, a codec accelerator that is not installed, a GPU kernel the host cannot run:
 each calls ``warn_once(key, message, fix=...)`` where it degrades. The first call per ``key`` and process warns; every
-call is recorded, so ``PlanLoader.explain()`` lists the degraded paths in one place and tests can ``reset_fallbacks()``.
+call is recorded, so a later report can list the degraded paths in one place and tests can ``reset_fallbacks()``.
 Dataloader workers are separate processes: each warns once for itself.
 
     PerformanceWarning(UserWarning)     filter or silence like any warning: ``warnings.simplefilter("ignore", PerformanceWarning)``

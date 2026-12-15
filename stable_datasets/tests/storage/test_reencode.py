@@ -1,4 +1,4 @@
-"""``ds.reencode``: Lance-native in-place re-encoding (Rewrite + cleanup, crash safe, peak disk store + one fragment)
+"""``ds.materialize(..., inplace=True)``: Lance-native in-place re-encoding (Rewrite + cleanup, crash safe, peak disk store + one fragment)
 and the resumable sibling-store conversion for schema changes."""
 
 # ruff: noqa: E402  (the imports follow the importorskip checks)
@@ -44,7 +44,7 @@ BASELINE = textwrap.dedent(
     import sys
     from stable_datasets.tests.storage import test_reencode as t
     ds = t.opened(sys.argv[1], t.FEATURES)
-    ds.reencode(max_side=24)
+    ds.materialize(inplace=True, max_side=24)
     """
 )
 
@@ -147,7 +147,7 @@ def test_restart_jpeg_in_place_is_lossless_and_keeps_rows(tmp_path):
     ds = build(tmp_path)
     before = [bytes(b) for b in ds.column("image")]
     assert not restart_coded(before[0])
-    new = ds.reencode(restart_interval=1)
+    new = ds.materialize(inplace=True, restart_interval=1)
     assert isinstance(new.storage, ResizedImageStorage) and len(new) == ROWS
     assert ids(new) == list(range(ROWS))
     assert new.column("label").tolist() == [i % 3 for i in range(ROWS)]
@@ -165,7 +165,7 @@ def test_restart_jpeg_in_place_is_lossless_and_keeps_rows(tmp_path):
 
 def test_resize_and_quality_in_place(tmp_path):
     ds = build(tmp_path)
-    new = ds.reencode(max_side=24, quality=60)
+    new = ds.materialize(inplace=True, max_side=24, quality=60)
     sizes = [pixels(bytes(b)).shape for b in new.column("image")]
     assert all(max(h, w) == 24 for h, w, _ in sizes)
     assert new.storage.max_side == 24 and new.storage.quality == 60
@@ -174,7 +174,7 @@ def test_resize_and_quality_in_place(tmp_path):
 
 def test_provenance_and_chain(tmp_path):
     ds = build(tmp_path)
-    ds.reencode(max_side=48)
+    ds.materialize(inplace=True, max_side=48)
     doc = read_provenance(tmp_path / "store")
     assert doc["in_place"] is True and doc["num_rows"] == ROWS and doc["layout"] == "resized-images"
     assert doc["spec"] == {
@@ -185,7 +185,7 @@ def test_provenance_and_chain(tmp_path):
 
     new = opened(tmp_path / "store", Features({**FEATURES, "image": Image(encode_format="JPEG")}))
     with pytest.warns(MaterializeWarning, match="upscal|already been|reduced"):
-        new.reencode(max_side=96)
+        new.materialize(inplace=True, max_side=96)
     doc = read_provenance(tmp_path / "store")
     assert doc["chain"] == [read_chain_spec(48)] and doc["source"]["id"] == first_id
 
@@ -206,7 +206,7 @@ def test_peak_disk_is_the_store_plus_one_fragment(tmp_path, monkeypatch):
         return original(dataset)
 
     monkeypatch.setattr(rewrite_module, "_cleanup", measuring)
-    new = ds.reencode(max_side=48, quality=80)
+    new = ds.materialize(inplace=True, max_side=48, quality=80)
     assert len(peaks) >= FRAGMENTS
     assert max(peaks) <= start + biggest + 16_000, (max(peaks), start, biggest)
     # materialize would hold the source and the whole copy: about two stores
@@ -231,7 +231,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
 
     monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
-        ds.reencode(max_side=24)
+        ds.materialize(inplace=True, max_side=24)
 
     from stable_datasets.storage.rewrite import is_pending
 
@@ -253,7 +253,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
             yield key, example
 
     monkeypatch.setattr(reencode_module, "convert", counted)
-    new = opened(tmp_path / "store", FEATURES).reencode(max_side=24)
+    new = opened(tmp_path / "store", FEATURES).materialize(inplace=True, max_side=24)
     assert len(counting) == ROWS - 3 * PER_FRAGMENT
     assert ids(new) == list(range(ROWS))  # the order is back
     assert all(restart_coded(bytes(b)) for b in new.column("image"))
@@ -275,11 +275,11 @@ def test_unfinished_run_refuses_other_options(tmp_path, monkeypatch):
 
     monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
-        ds.reencode(max_side=24)
+        ds.materialize(inplace=True, max_side=24)
     monkeypatch.setattr(reencode_module, "convert", real)
     with pytest.raises(ValueError, match="unfinished re-encode with other options"):
-        opened(tmp_path / "store", FEATURES).reencode(max_side=32)
-    assert len(opened(tmp_path / "store", FEATURES).reencode(max_side=24)) == ROWS
+        opened(tmp_path / "store", FEATURES).materialize(inplace=True, max_side=32)
+    assert len(opened(tmp_path / "store", FEATURES).materialize(inplace=True, max_side=24)) == ROWS
 
 
 @pytest.mark.parametrize(
@@ -295,7 +295,7 @@ def test_killed_process_leaves_a_readable_resumable_store(tmp_path, where, after
     assert len(crashed) == ROWS and sorted(ids(crashed)) == list(range(ROWS))
     assert all(bytes(b)[:2] == b"\xff\xd8" for b in crashed.column("image"))
 
-    new = crashed.reencode(max_side=24)
+    new = crashed.materialize(inplace=True, max_side=24)
     assert ids(new) == list(range(ROWS))
     assert all(restart_coded(bytes(b)) for b in new.column("image"))
     assert len(list((tmp_path / "store" / "data").iterdir())) == FRAGMENTS
@@ -312,13 +312,13 @@ def rows_with_corrupt(bad: tuple[int, ...]):
 def test_corrupt_image_raises_and_leaves_the_store_readable(tmp_path):
     ds = build(tmp_path, rows=rows_with_corrupt((10,)))
     with pytest.raises(Exception, match="cannot identify|image"):
-        ds.reencode(max_side=24)
+        ds.materialize(inplace=True, max_side=24)
     assert len(opened(tmp_path / "store", FEATURES)) == ROWS
 
 
 def test_quarantine_drops_and_records_rows_with_store_row_numbers(tmp_path):
     ds = build(tmp_path, rows=rows_with_corrupt((4, 20)))
-    new = ds.reencode(max_side=24, on_error="quarantine")
+    new = ds.materialize(inplace=True, max_side=24, on_error="quarantine")
     assert len(new) == ROWS - 2 and 4 not in ids(new) and 20 not in ids(new)
     entries = read_entries(tmp_path / "store")
     assert [(e["key"], e["row"], e["column"], e["stage"]) for e in entries] == [
@@ -334,26 +334,26 @@ def test_quarantine_drops_and_records_rows_with_store_row_numbers(tmp_path):
 
 def test_skip_drops_without_a_sidecar_and_the_ratio_guard_stops_a_bad_store(tmp_path):
     ds = build(tmp_path, rows=rows_with_corrupt((5,)))
-    new = ds.reencode(max_side=24, on_error="skip")
+    new = ds.materialize(inplace=True, max_side=24, on_error="skip")
     assert len(new) == ROWS - 1 and not (tmp_path / "store" / "quarantine.jsonl").exists()
 
     ds = build(tmp_path, name="other", rows=rows_with_corrupt((1, 2, 3, 4, 5, 6)))
     with pytest.raises(CorruptRatioExceeded):
-        ds.reencode(max_side=24, on_error="quarantine", max_corrupt_ratio=0.1)
+        ds.materialize(inplace=True, max_side=24, on_error="quarantine", max_corrupt_ratio=0.1)
 
 
 def test_empty_fragments_are_dropped(tmp_path):
     ds = build(tmp_path, rows=rows_with_corrupt((0, 1, 2)))
-    new = ds.reencode(max_side=24, on_error="skip")
+    new = ds.materialize(inplace=True, max_side=24, on_error="skip")
     assert len(new) == ROWS - 3 and fragments(tmp_path / "store") == [PER_FRAGMENT] * (FRAGMENTS - 1)
 
 
 # -- the planner after a re-encode --------------------------------------------------------------------------------
 
 
-def test_planloader_and_record_index_follow_the_new_bytes(tmp_path, index_dir):
+def test_decode_loader_and_record_index_follow_the_new_bytes(tmp_path, index_dir):
     ds = build(tmp_path)
-    first = ds.reencode(max_side=48)
+    first = ds.materialize(inplace=True, max_side=48)
     from stable_datasets.storage.packed import packed_records
 
     records = packed_records(first, "image")
@@ -363,15 +363,15 @@ def test_planloader_and_record_index_follow_the_new_bytes(tmp_path, index_dir):
     stale_indexes = {p.parent for p in index_dir.glob("*/meta.json")}
     assert len(stale_indexes) == 1
 
-    second = first.reencode(max_side=24)
+    second = first.materialize(inplace=True, max_side=24)
     assert not list((tmp_path / "store").glob("_pack.*.bin"))  # derived data of the old bytes is gone
     assert not list(index_dir.glob("*/meta.json"))
 
-    loader = second.loader(8, shuffle=False)
-    batches = list(loader)
+    batches = list(second.decode_loader(8, shuffle=False))
     assert len(batches) == ROWS // 8
     assert batches[0]["image"].shape[-2:] == (18, 24)
-    assert np.concatenate([b["label"].numpy() for b in batches]).tolist() == [i % 3 for i in range(ROWS)]
+    labels = np.concatenate([np.asarray(b["label"]).reshape(-1) for b in batches])
+    assert labels.tolist() == [i % 3 for i in range(ROWS)]
     assert len(list((tmp_path / "store").glob("_pack.image.*.bin"))) == 1
     assert len(list(index_dir.glob("*/meta.json"))) == 1
     records = packed_records(second, "image")
@@ -396,7 +396,7 @@ def text_store(tmp_path, name="docs") -> StableDataset:
 
 def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
     ds = text_store(tmp_path)
-    new = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
+    new = ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
     assert len(new) == ROWS and ids(new) == list(range(ROWS)) and new.features["text"].__class__.__name__ == "Tokens"
     for i in (0, 7, ROWS - 1):
         np.testing.assert_array_equal(new[i]["text"], np.asarray(tokenize(TEXTS[i])))
@@ -405,10 +405,10 @@ def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
     assert doc["in_place"] is False and doc["source"] == {"id": "docs", "rows": None} and doc["num_rows"] == ROWS
     assert not (tmp_path / "tokens.tmp").exists()
     assert len(opened(tmp_path / "docs", TOKEN_FEATURES)) == ROWS  # the source is untouched
-    again = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)  # reused, not converted twice
+    again = ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)  # reused, not converted twice
     assert again._cache_dir == new._cache_dir
     with pytest.raises(ValueError, match="different materialized store"):
-        ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize, max_tokens=5)
+        ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize, max_tokens=5)
 
 
 def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkeypatch):
@@ -425,7 +425,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
 
     monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
-        ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
+        ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
     assert not (tmp_path / "tokens").exists()
     partial = lance.dataset(str(tmp_path / "tokens.tmp"))
     assert partial.count_rows() == 4 * PER_FRAGMENT
@@ -438,7 +438,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
             yield key, example
 
     monkeypatch.setattr(reencode_module, "convert", counted)
-    new = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
+    new = ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
     assert sorted(resumed) == list(range(4 * PER_FRAGMENT, ROWS))
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
     assert fragments(tmp_path / "tokens") == [PER_FRAGMENT] * FRAGMENTS
@@ -461,7 +461,7 @@ def test_sibling_run_killed_between_commit_and_next_fragment_resumes(tmp_path):
             return out
         lance.write_dataset = dying
         ds = t.opened(sys.argv[1], t.TOKEN_FEATURES)
-        ds.reencode(into=sys.argv[2], tokenizer=t.tokenize)
+        ds.materialize(inplace=True, into=sys.argv[2], tokenizer=t.tokenize)
         """
     )
     result = subprocess.run(
@@ -469,15 +469,15 @@ def test_sibling_run_killed_between_commit_and_next_fragment_resumes(tmp_path):
     )
     assert result.returncode == 77
     assert lance.dataset(str(tmp_path / "tokens.tmp")).count_rows() == 3 * PER_FRAGMENT
-    new = opened(tmp_path / "docs", TOKEN_FEATURES).reencode(into=tmp_path / "tokens", tokenizer=tokenize)
+    new = opened(tmp_path / "docs", TOKEN_FEATURES).materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
     assert ids(new) == list(range(ROWS)) and fragments(tmp_path / "tokens") == [PER_FRAGMENT] * FRAGMENTS
 
 
 def test_a_leftover_of_another_run_is_started_over(tmp_path):
     ds = text_store(tmp_path)
-    ds.reencode(into=tmp_path / "other", tokenizer=tokenize, max_tokens=4)
+    ds.materialize(inplace=True, into=tmp_path / "other", tokenizer=tokenize, max_tokens=4)
     (tmp_path / "other").rename(tmp_path / "tokens.tmp")
-    new = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
+    new = ds.materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
     assert len(new) == ROWS
     assert max(len(new[i]["text"]) for i in range(ROWS)) > 4
 
@@ -495,7 +495,7 @@ def test_free_source_keeps_both_stores_near_the_larger_one(tmp_path, monkeypatch
         return original(dataset)
 
     monkeypatch.setattr(rewrite_module, "_cleanup", measuring)
-    new = ds.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
+    new = ds.materialize(inplace=True, into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
     assert lance.dataset(str(source)).count_rows() == 0
     target = store_bytes(tmp_path / "tokens")
@@ -516,19 +516,19 @@ def test_free_source_run_killed_midway_resumes_from_the_shrunken_source(tmp_path
 
     monkeypatch.setattr(reencode_module, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
-        ds.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
+        ds.materialize(inplace=True, into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     left = opened(tmp_path / "docs", TOKEN_FEATURES)
     assert len(left) == ROWS - 2 * PER_FRAGMENT and ids(left) == list(range(2 * PER_FRAGMENT, ROWS))
 
     monkeypatch.setattr(reencode_module, "convert", real)
-    new = left.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
+    new = left.materialize(inplace=True, into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
     assert lance.dataset(str(tmp_path / "docs")).count_rows() == 0
 
 
 def test_sibling_of_images_keeps_the_source_and_quarantines(tmp_path):
     ds = build(tmp_path, rows=rows_with_corrupt((6,)))
-    new = ds.reencode(into=tmp_path / "small", max_side=24, on_error="quarantine")
+    new = ds.materialize(inplace=True, into=tmp_path / "small", max_side=24, on_error="quarantine")
     assert len(new) == ROWS - 1 and ids(new) == [i for i in range(ROWS) if i != 6]
     assert [e["row"] for e in read_entries(tmp_path / "small")] == [6]
     assert isinstance(new.storage, ResizedImageStorage)
@@ -540,6 +540,6 @@ def test_split_dict_reencodes_every_split(tmp_path):
 
     first = build(tmp_path, name="train")
     second = build(tmp_path, name="test")
-    out = StableDatasetDict({"train": first, "test": second}).reencode(max_side=24)
+    out = StableDatasetDict({"train": first, "test": second}).materialize(inplace=True, max_side=24)
     assert set(out) == {"train", "test"} and all(len(ds) == ROWS for ds in out.values())
     assert all(isinstance(ds.storage, ResizedImageStorage) for ds in out.values())

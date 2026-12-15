@@ -3,19 +3,17 @@
 ::
 
     ds = KiTS23(split="train", storage=VolumeStorage(chunk=64, spacing=1.5, compression="zstd"))
-    loader = ds.loader(
-        4, transforms=Compose(RandomCrop((96, 96, 96), source=["image", "mask"]), Normalize(...)), sampler=Foreground([2], p=0.33)
-    )
+    loader = ds.decode_loader(4, sampler=Foreground([2], p=0.33, size=(96, 96, 96)))
 
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each
 :class:`~stable_datasets.core.features.Volume` column stored as a chunk grid: volumes are resampled to ``spacing``, cast to
 ``dtype``, cut into ``chunk``-voxel cubes and compressed with zstd or lz4, and label volumes record foreground voxel
-coordinates. ``loader`` reads the store through the planner (``Planner`` + ``VolumeChunks``), so a crop reads and
-decompresses only the chunks it touches, and ``Foreground`` oversamples foreground-centred crops.
+coordinates. ``decode_loader`` reads the store through ``VolumeChunks``, so a crop reads and decompresses only the
+chunks it touches, and ``Foreground`` oversamples foreground-centred crops.
 
-The planner addresses chunks by byte offset, so the first ``loader`` call packs the Volume columns of each row (a
-volume and its mask side by side, one chunk grid) into ``_pack.<columns>.bin`` next to the Lance dataset and indexes
-their chunk sizes in a per-node :class:`~stable_datasets.storage.record_index.RecordIndex`.
+Chunks are addressed by byte offset, so the first decode packs the Volume columns of each row (a volume and its mask
+side by side, one chunk grid) into ``_pack.<columns>.bin`` next to the Lance dataset and indexes their chunk sizes in
+a per-node :class:`~stable_datasets.storage.record_index.RecordIndex`.
 """
 
 from __future__ import annotations
@@ -119,12 +117,10 @@ class VolumeStorage(RowStorage):
         opened.storage = cls(**metadata.get(cls.layout, {}))
         return opened
 
-    def loader(
+    def decode_session(
         self,
         dataset,
-        batch_size: int,
         *,
-        transforms=None,
         shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
@@ -137,42 +133,30 @@ class VolumeStorage(RowStorage):
         label: str | None = "label",
         **kwargs,
     ):
-        """A :class:`~stable_datasets.loading.PlanLoader` over the Volume ``columns`` (default: all of them, aligned:
-        one shape and chunk grid per row) through the planner, so a crop decodes only the chunks it touches and the
-        the fused ``vol3d.chunk_crop_norm`` view path applies. Batches hold one tensor ``(B, C, D, H, W)`` per column
-        (``C`` is 1 for ``channels=None``), ``label`` (the dataset's ``label`` column, if numeric) and ``sample_idx``.
+        """A decode session over the Volume ``columns`` (default: all of them).
 
-        ``sampler=Foreground(classes, p)`` oversamples crops centred on a foreground voxel of a label volume; then
-        ``batch["label"]`` is the class a crop was centred on (-1: a random crop). ``transforms``: a pipeline of
-        :mod:`stable_datasets.transforms` over the column names (``source=["image", "mask"]`` crops them together).
-        With ``device="cuda"`` the CPU workers only read chunk bytes and the CUDA stream does the rest in one Triton
-        launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it is installed (else the workers
-        decode on the CPU). That holds for ``workers=0`` with raw or zstd volumes, but with ``workers > 0`` only when a
-        column is compressed: all-raw volumes stay on the CPU workers' native gather, which ships just the crop or the
-        kept cubelets instead of whole chunks. The rest are :class:`PlanLoader` arguments."""
+        ``sampler=Foreground(classes, p, size=...)`` oversamples crops centred on a foreground voxel. The box size is
+        ``Foreground.size``. A crop decodes only the chunks it touches.
+        """
         from ..codecs.volume import VolumeChunks
-        from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
-        from ..loading.engine import _V2_TRANSFORM_TYPES
+        from ..loading.decode_loader import DecodeSession
         from ..loading.locality import layout_from_records, source_bytes
-        from ..transforms.compiler import CompiledPipeline
-        from ..transforms.random import fold_random_apply
-        from ..transforms.sources import resolve_sources
+        from ..loading.sampling import Foreground, SamplingIndex, coerce_sampler
         from .sources import open_source
 
+        del kwargs
         features = dataset.features
         available = volume_columns(features)
         columns = tuple(available if columns is None else columns)
         bad = [c for c in columns if c not in available]
         if bad or not columns:
-            raise ValueError(f"VolumeStorage.loader needs Volume columns; {bad or 'none given'} are not: {available}")
+            raise ValueError(
+                f"VolumeStorage.decode_session needs Volume columns; {bad or 'none given'} are not: {available}"
+            )
         records = _packed_records(dataset, columns)
         record = np.arange(len(records)) if dataset._indices is None else dataset._indices
-        chain = dataset._transform if transforms is None else transforms
-        if isinstance(chain, _V2_TRANSFORM_TYPES) and not isinstance(chain, CompiledPipeline):
-            chain = resolve_sources(fold_random_apply(chain), features=features, columns=columns)
-
         if isinstance(sampler, Foreground):
-            index = _foreground_index(dataset, columns, records, record, sampler, chain)
+            index = _foreground_index(dataset, columns, records, record, sampler)
         else:
             labels = None
             if label is not None and label in features:
@@ -197,17 +181,7 @@ class VolumeStorage(RowStorage):
             dataset_bytes=lambda: source_bytes(source),
             **options,
         )
-        planner = Planner(VolumeChunks(columns), records, chain, index=index, sampler=resolved)
-        return PlanLoader(
-            planner,
-            source,
-            batch_size,
-            seed=seed,
-            epoch=epoch,
-            key=columns[0],
-            drop_last=drop_last,
-            **kwargs,
-        )
+        return DecodeSession(VolumeChunks(columns), records, index, source, resolved, columns[0])
 
 
 def volume_columns(features) -> tuple[str, ...]:
@@ -219,7 +193,7 @@ def volume_columns(features) -> tuple[str, ...]:
 def _cache_of(dataset) -> Path:
     cache = dataset._cache_dir
     if cache is None or not (Path(cache) / "_metadata.json").exists():
-        raise ValueError("VolumeStorage.loader needs a dataset read from a store on local disk")
+        raise ValueError("VolumeStorage.decode_session needs a dataset read from a store on local disk")
     return Path(cache)
 
 
@@ -331,30 +305,18 @@ def _foreground_table(dataset, column: str) -> dict[str, np.ndarray]:
         return {k: a[k] for k in ("row", "cls", "coord")}
 
 
-def _crop_size(chain) -> tuple[int, ...] | None:
-    from ..transforms import CenterCrop, RandomCrop
-    from ..transforms.node import node_of, walk
-
-    if chain is None:
-        return None
-    for node in walk(node_of(chain)):
-        if isinstance(node, (RandomCrop, CenterCrop)) and node.ndim == 3:
-            return tuple(int(s) for s in node._size(3))
-    return None
-
-
-def _foreground_index(dataset, columns, records, record, sampler, chain):
+def _foreground_index(dataset, columns, records, record, sampler):
     """A sampling index of one whole-volume row per record (label -1) and one ``size`` window centred on every recorded
     foreground voxel of ``sampler.classes`` (label: its class)."""
-    from ..loading import SamplingIndex
+    from ..loading.sampling import SamplingIndex
 
     labels = [c for c in columns if dataset.features[c].kind == "label"]
     column = sampler.column or (labels[0] if labels else None)
     if column not in columns or dataset.features[column].kind != "label":
-        raise ValueError(f"Foreground needs a label Volume among the loader's columns {list(columns)}; got {column!r}")
-    size = sampler.size or _crop_size(chain)
+        raise ValueError(f"Foreground needs a label Volume among the decoded columns {list(columns)}; got {column!r}")
+    size = sampler.size
     if size is None:
-        raise ValueError("Foreground needs the crop size: pass Foreground(size=(D, H, W)) or a 3D crop in transforms")
+        raise ValueError("Foreground needs the crop size: Foreground(size=(D, H, W))")
     size = np.asarray(size, np.int64)
     record = np.asarray(record, np.int64)
     table = _foreground_table(dataset, column)

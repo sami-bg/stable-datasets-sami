@@ -12,16 +12,6 @@ from stable_datasets.codecs import (
     select_dct_scales,
 )
 from stable_datasets.core.schema import VideoDecodeConfig
-from stable_datasets.transforms import (
-    CenterCrop,
-    Compose,
-    Flip,
-    MultiView,
-    Normalize,
-    RandomCrop,
-    RandomResizedCrop,
-    Resize,
-)
 
 
 def _psnr(a: np.ndarray, b: np.ndarray) -> float:
@@ -101,43 +91,10 @@ def test_choose_dct_scale_never_undersamples():
     assert choose_dct_scale((1000, 2000), (200, 100)) == "1/4"
 
 
-def test_select_dct_scales_for_transform_chains():
-    rng = np.random.default_rng(0)
-    shapes = np.array([[256, 256], [512, 512], [1024, 1024], [2048, 2048]], dtype=np.int64)
-
-    # Pure Resize(224) selects exact largest safe denominator per sample
-    tf_resize = Compose(Flip(p=0.5), Resize(224), Normalize())
-    p_resize = tf_resize.draw(rng, shapes)
-    assert select_dct_scales(tf_resize, p_resize, shapes).tolist() == [1, 2, 4, 8]
-
-    # Non-resizing ops (RandomCrop / CenterCrop / Flip / None) always stay at 1/1
-    for tf_keep in (None, Compose(Flip()), Compose(RandomCrop(64)), Compose(CenterCrop(64))):
-        p = [] if tf_keep is None else tf_keep.draw(rng, shapes)
-        assert select_dct_scales(tf_keep, p, shapes).tolist() == [1, 1, 1, 1]
-
-    # RandomResizedCrop chooses per-sample scale from actual drawn crop size (never undersampling)
-    tf_rrc = Compose(Flip(p=1.0), RandomResizedCrop(64, scale=(0.25, 0.9), ratio=(0.9, 1.1)), Normalize())
-    p_rrc = tf_rrc.draw(rng, shapes)
-    denoms = select_dct_scales(tf_rrc, p_rrc, shapes)
-    boxes = p_rrc[1]["box"]
-    for i in range(len(shapes)):
-        crop_h = float(boxes[i, 2] - boxes[i, 0])
-        crop_w = float(boxes[i, 3] - boxes[i, 1])
-        d = int(denoms[i])
-        assert crop_h / d >= 64.0 and crop_w / d >= 64.0
-        if d < 8:
-            assert min(crop_h / (2 * d), crop_w / (2 * d)) < 64.0
-
-    # MultiView takes minimum ratio across ALL views so no branch undersamples
-    mv = MultiView(
-        {
-            "global": Compose(Resize(256), Normalize()),
-            "local": Compose(Resize(64), Normalize()),
-        }
-    )
-    p_mv = mv.draw(rng, shapes)
-    # Constrained by global Resize(256): [256->1, 512->2, 1024->4, 2048->8]
-    assert select_dct_scales(mv, p_mv, shapes).tolist() == [1, 2, 4, 8]
+def test_select_dct_scales_from_numeric_ratios():
+    ratios = np.array([1.0, 1.9, 2.0, 3.9, 4.0, 7.9, 8.0, 16.0])
+    assert select_dct_scales(ratios).tolist() == [1, 1, 2, 2, 4, 4, 8, 8]
+    assert select_dct_scales(np.array([[2.0, 8.0], [4.0, 1.0]])).tolist() == [2, 8, 4, 1]
 
 
 @pytest.mark.parametrize(

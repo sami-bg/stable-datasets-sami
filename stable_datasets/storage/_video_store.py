@@ -68,10 +68,20 @@ def write_video_store_cache(
             if local.exists() and not (local / _METADATA_FILE).exists():
                 shutil.rmtree(local)  # a build interrupted before its metadata: start over
             stats = build_store(
-                paths, cache_dir, short_edge=vs.short_edge, fps=vs.fps, quality=vs.quality, format=vs.format,
-                preset=vs.preset, crf=vs.crf, keyint=vs.keyint, profile=vs.profile, canvas=vs.canvas, cpu=cpu,
+                paths,
+                cache_dir,
+                short_edge_px=vs.short_edge_px,
+                fps=vs.fps,
+                quality=vs.quality,
+                format=vs.format,
+                crf=vs.crf,
+                keyint=vs.keyint,
+                profile=vs.profile,
+                canvas=vs.canvas,
+                restart_interval=vs.restart_interval,
+                cpu=cpu,
                 log=logging.info,
-            )  # fmt: skip
+            )
             if stats["failed"] and not skip_corrupt:
                 raise RuntimeError(f"failed on {stats['failed'][0][0]}: {stats['failed'][0][1]}")
             ds = lance.dataset(cache_dir)
@@ -97,7 +107,17 @@ def write_video_store_cache(
                 "store_format": vs.format,
                 "settings": {
                     k: getattr(vs, k)
-                    for k in ("codec", "preset", "fps", "short_edge", "crf", "keyint", "profile", "canvas", "quality")
+                    for k in (
+                        "codec",
+                        "profile",
+                        "fps",
+                        "short_edge_px",
+                        "crf",
+                        "keyint",
+                        "canvas",
+                        "quality",
+                        "restart_interval",
+                    )
                 },
                 "video_column": video_column,
                 "n_videos": len(videos),

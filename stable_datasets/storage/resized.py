@@ -1,16 +1,16 @@
 """The resized-image layout (``resized-images``): image columns stored as restart-coded JPEG at a reduced size.
 
-    ds = CIFAR10(split="train").materialize("/scratch/c10-128", max_side=128)   # what materialize writes for images
-    ds = CIFAR10(split="train").materialize(storage=ResizedImageStorage(max_side=128))   # the same, as a layout
-    loader = ds.loader(256, transforms=Compose(RandomResizedCrop(112), Flip()), shuffle=True, workers=4)
+    ds = CIFAR10(split="train").materialize(max_side=128, path="/scratch/c10-128")
+    ds = CIFAR10(split="train").materialize(storage=ResizedImageStorage(max_side=128))
+    loader = ds.decode_loader(256, shuffle=True)
 
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each image column run
 through :class:`~stable_datasets.codecs.ImagePrep`, the one transcode ``materialize`` uses: images are only made
-smaller, and with a restart marker after every MCU each MCU decodes alone. ``loader`` reads that store through the
-planner (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths apply, partial-MCU decoding included.
-The planner addresses images by byte offset, so the image columns are written blob-encoded: Lance keeps each image's
-bytes whole at a position of its data files, and the first ``loader`` call indexes them (header facts and MCU segment
-lengths, see :mod:`stable_datasets.storage.packed`) and reads them in place, with no second copy of the images on disk.
+smaller, and with a restart marker after every MCU each MCU decodes alone. ``decode_loader`` reads that store through
+``RestartJpeg``, so partial-MCU decoding applies. Images are addressed by byte offset, so the image columns are
+written blob-encoded: Lance keeps each image's bytes whole at a position of its data files, and the first decode
+indexes them (header facts and MCU segment lengths, see :mod:`stable_datasets.storage.packed`) and reads them in
+place, with no second copy of the images on disk.
 """
 
 from __future__ import annotations
@@ -113,20 +113,9 @@ class ResizedImageStorage(RowStorage):
         opened.storage = cls(**metadata[cls.layout])
         return opened
 
-    def loader(
-        self,
-        dataset,
-        batch_size: int,
-        *,
-        column: str | None = None,
-        transforms=None,
-        **kwargs,
-    ):
-        """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so fused decode
-        and view paths (and partial-MCU decoding) apply. Batches hold the image (key ``column``), ``label`` (the
-        ``label`` column of the dataset, if it has one) and the row ``sample_idx``. ``transforms`` is a pipeline of
-        :mod:`stable_datasets.transforms`; the rest are :class:`PlanLoader` arguments."""
-        from .packed import pack_loader
+    def decode_session(self, dataset, *, column: str | None = None, **kwargs):
+        """A decode session over one packed image column (default: the first image column)."""
+        from .packed import image_session
 
         column = column or self._columns(dataset.features)[0]
-        return pack_loader(dataset, column, batch_size, transforms=transforms, **kwargs)
+        return image_session(dataset, column, **kwargs)

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import itertools
 
+import numpy as np
 import pytest
 
 from stable_datasets import StableDataset, write_lance
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.features import ClassLabel, Image, Value
 from stable_datasets.core.schema import Features
-from stable_datasets.loading import PlanLoader
 from stable_datasets.tests._shards import png
 
 
@@ -29,13 +29,13 @@ def test_inferred_features_and_values(tmp_path):
     assert ds[2]["image"].size == (16, 16)
 
 
-def test_the_store_reopens_and_feeds_a_plan_loader(tmp_path):
+def test_the_store_reopens_and_feeds_a_decode_loader(tmp_path):
     write_lance(rows(12), tmp_path / "a")
     opened = open_cache(tmp_path / "a", write_lance(rows(1), tmp_path / "b").features)
     assert opened.num_rows == 12
     ds = write_lance(rows(12), tmp_path / "a", overwrite=True)
-    batches = list(PlanLoader.from_dataset(ds, 5, workers=0, columns=["label"]))
-    assert [int(x) for b in batches for x in b["label"]] == list(range(12))
+    batches = list(ds.decode_loader(5, columns=["label"]))
+    assert [int(x) for b in batches for x in np.asarray(b["label"]).reshape(-1)] == list(range(12))
 
 
 def test_key_value_pairs_and_explicit_features(tmp_path):

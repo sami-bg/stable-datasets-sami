@@ -79,7 +79,7 @@ def _runtime_check() -> None:
     if _forked_after_use:
         raise RuntimeError(
             "this process was forked after its parent used obstore, whose async runtime does not survive fork(): "
-            "start worker processes with multiprocessing's 'spawn' or 'forkserver' context (PlanLoader workers do), "
+            "start worker processes with multiprocessing's 'spawn' or 'forkserver' context, "
             "or fork before the first remote read"
         )
     _used_in_pid = os.getpid()

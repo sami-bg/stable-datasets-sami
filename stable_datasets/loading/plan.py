@@ -1,18 +1,17 @@
-"""Plans: a batch of samples turned into the exact byte ranges it needs, before any byte is read.
+"""Decode plans: which bytes a batch needs, read before any pixel is decoded.
 
-    planner = Planner(codec, records, chain, index=SamplingIndex.whole(n), sampler=Uniform())
-    plan = planner.plan(rng, batch_size)       # rows, drawn params, boxes, units, coalesced reads: arrays only
-    pixels = fetch_and_decode(plan, planner, source)    # the reference execution
+    plan = decode_plan(codec, records, rows, index=index, windows=windows)
+    buf, piece_start = fetch(plan, source)
+    pixels = decode_batch(plan, buf, device, records=records, codec=codec)
 
-The steps: the sampler picks sampling-index rows (a record and a box of it); the chain draws its parameters inside
-each box and names the region it reads; the codec names the units of the record that cover the region and their
-byte ranges; ranges of one file close together are merged into one read.
+``rows`` are sampling-index rows. ``regions``, when given, are record-coordinate boxes (one ``(n, 2 * ndim)`` array,
+or an object with ``boxes`` and ``offsets``). Without them the plan covers each row's sampling box, and for a clip
+codec the frames named by ``clip`` or by ``windows``. Nothing here draws augmentation parameters.
 """
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,237 +19,81 @@ import numpy as np
 
 from ..codecs.base import Units
 from ..storage.sources.ranges import Coalesced, coalesce
-from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regions
-from ..transforms.compiler import CompiledPipeline
-from ..transforms.node import Combinator
-from ._rng import draw_params
-from .sampling import ClipWindows, Sampler, SamplingIndex, Uniform
 
 
-def _chain_draw(chain: Any, rng: Any, shapes: np.ndarray) -> Any:
-    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
-        return []
-    params = draw_params(rng, chain.draw, shapes)
-    if isinstance(params, dict) and "_in" not in params:
-        params["_in"] = shapes
-    return params
+# Bytes two ranges of one file may lie apart and still be read as one. A restart-coded unit ends 2 bytes before the
+# next one starts (the marker between them), so a gap of 16 bridges that marker. ``gap=0`` merges only ranges that
+# touch or overlap.
+COALESCE_GAP = 16
 
 
-def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
-    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
-        return Regions.full(shapes)
-    if isinstance(chain, CompiledPipeline):
-        return _chain_regions(chain.transform, params, shapes)
-    if isinstance(chain, Compose) and len(chain.sources) > 1:
-        return _paired_regions(chain, params, shapes)
-    if isinstance(chain, Combinator):
-        return chain.regions(params, shapes=shapes)
-    if isinstance(chain, Op):
-        out_s = np.asarray(chain.out_shape(params, shapes), dtype=np.int64)
-        return chain.regions(params, Regions.full(out_s), shapes)
-    # Fallback for custom chain objects implementing .region(params)
-    return Regions.from_boxes(chain.region(params))
+@dataclass(frozen=True)
+class RegionBoxes:
+    """CSR boxes in record coordinates: sample ``i`` owns ``boxes[offsets[i] : offsets[i + 1]]``.
+
+    ``boxes`` is ``(M, 2 * ndim)`` starts then stops. Codecs accept this the same way they accept one box per sample.
+    """
+
+    boxes: np.ndarray
+    offsets: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.offsets) - 1
+
+    def counts(self) -> np.ndarray:
+        return np.diff(self.offsets)
+
+    def bounding_boxes(self, shape: np.ndarray) -> np.ndarray:
+        """``(n, 2 * ndim)`` enclosing box of each sample, clipped to ``shape`` ``(n, ndim)``."""
+        n = len(self)
+        ndim = self.boxes.shape[1] // 2
+        shape = np.asarray(shape, np.int64)
+        out_lo = np.zeros((n, ndim), np.int64)
+        out_hi = np.zeros((n, ndim), np.int64)
+        counts = self.counts()
+        if len(self.boxes) == 0:
+            return np.concatenate([out_lo, out_hi], 1)
+        sample = np.repeat(np.arange(n), counts)
+        lo, hi = self.boxes[:, :ndim], self.boxes[:, ndim:]
+        big = np.iinfo(np.int64).max
+        min_lo = np.full((n, ndim), big, np.int64)
+        max_hi = np.full((n, ndim), np.iinfo(np.int64).min, np.int64)
+        np.minimum.at(min_lo, sample, lo)
+        np.maximum.at(max_hi, sample, hi)
+        empty = counts == 0
+        min_lo = np.clip(np.where(empty[:, None], 0, min_lo), 0, shape)
+        max_hi = np.clip(np.where(empty[:, None], 0, max_hi), 0, shape)
+        return np.concatenate([min_lo, max_hi], 1)
 
 
-def _paired_regions(chain: Compose, params: Any, shapes: np.ndarray) -> Regions:
-    """The regions every aligned array of a multi-source chain needs: one codec fetches them all by the same plan, so
-    an array a sparse mask never reads (an image and its segmentation) still gets the chunks the others do not."""
-    per = [chain.regions(params, shapes=shapes, source=s) for s in chain.sources]
-    first = per[0]
-    if all(r.kind == first.kind and np.array_equal(r.boxes, first.boxes) for r in per[1:]):
-        return first
-    return Regions.union(per)
+def _as_regions(regions: Any, n: int) -> RegionBoxes:
+    """One box array ``(n, 2 * ndim)`` or a ``boxes`` / ``offsets`` object, as :class:`RegionBoxes`."""
+    if hasattr(regions, "boxes") and hasattr(regions, "offsets"):
+        return RegionBoxes(np.asarray(regions.boxes, np.int64), np.asarray(regions.offsets, np.int64))
+    boxes = np.asarray(regions, np.int64)
+    if boxes.shape[0] != n:
+        raise ValueError(f"regions has {boxes.shape[0]} boxes, the batch has {n}")
+    return RegionBoxes(boxes, np.arange(n + 1, dtype=np.int64))
 
 
-def _find_tubelet(chain: Any, params: Any):
-    from ..transforms import PatchMask
-
-    if isinstance(chain, CompiledPipeline):
-        return _find_tubelet(chain.transform, params)
-    if isinstance(chain, PatchMask):
-        return (chain, params) if chain.is_tubelet and chain.overwrites else None
-    if isinstance(chain, Compose):
-        for op, p in zip(chain.ops, params):
-            if isinstance(op, PatchMask) and op.is_tubelet and op.overwrites:
-                return op, p
-    return None
-
-
-def _frame_positions(chain: Any, frames: int) -> np.ndarray | None:
-    """The positions inside a clip window of ``frames`` frames the chain's ``UniformTemporalSubsample`` keeps, when it
-    can be pushed into decode (see :func:`~stable_datasets.transforms.ops.temporal.pushdown_site`), else None.
-
-    A clip shorter than ``num_frames`` repeats frames, so every frame of the window is needed anyway: no pushdown."""
-    from ..transforms.ops.temporal import UniformTemporalSubsample, pushdown_site
-
-    node = chain.transform if isinstance(chain, CompiledPipeline) else chain
-    if isinstance(node, UniformTemporalSubsample):
-        ops = (node,)
-    elif isinstance(node, Compose):
-        ops = node.ops
-    else:
-        return None
-    site, _ = pushdown_site(ops)
-    if site is None or ops[site].num_frames > frames:
-        return None
-    return ops[site].indices(frames)
-
-
-def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet) -> Regions:
-    """Spatial ``Regions`` of each clip as (frame, y, x) ``Regions`` of its video: the boxes on every frame of the
-    clip, or, when ``spatial`` is exactly the footprints of a tubelet ``PatchMask``'s kept tubelets, each footprint
-    only on the frames of its tubelet. A clip of consecutive frames is one box per footprint spanning them all."""
+def _frame_regions(clip: np.ndarray, spatial_lo: np.ndarray, spatial_hi: np.ndarray) -> RegionBoxes:
+    """One box per kept frame: ``(frame, y0, x0, frame + 1, y1, x1)``, so a strided clip does not cover the frames it skips."""
     n, frames = clip.shape
-    counts = spatial.counts()
-    box, sid = spatial.boxes, spatial.sample_ids()
-    if tubelet is not None and len(box) and np.all(counts == tubelet[0].shape[1]):
-        idx, tt, grid = tubelet
-        group = (idx // (int(grid[0]) * int(grid[1]))).reshape(-1)
-        at = (group[:, None] * tt + np.arange(tt)[None, :]).reshape(-1)
-        rep = np.repeat(np.arange(len(box)), tt)
-        f = clip[sid[rep], at]
-        out_counts = counts * tt
-    elif len(box) and bool(np.all(np.diff(clip, axis=1) == 1)):
-        lo, hi = clip[sid, 0], clip[sid, -1] + 1
-        b = np.stack([lo, box[:, 0], box[:, 1], hi, box[:, 2], box[:, 3]], 1)
-        return Regions(b, spatial.offsets, kind="union")
-    else:
-        rep = np.repeat(np.arange(len(box)), frames)
-        f = clip[sid[rep], np.tile(np.arange(frames), len(box))]
-        out_counts = counts * frames
-    b = box[rep]
-    b = np.stack([f, b[:, 0], b[:, 1], f + 1, b[:, 2], b[:, 3]], 1) if len(f) else np.zeros((0, 6), np.int64)
-    return Regions(b, np.concatenate([[0], np.cumsum(out_counts)]), kind="union")
-
-
-def _chain_apply(chain: Any, x: Any, params: Any, i: int, origin: np.ndarray) -> Any:
-    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
-        return x
-    if isinstance(chain, CompiledPipeline):
-        chain = chain.transform
-    if isinstance(x, Mapping) and not isinstance(origin, Mapping):
-        origin = dict.fromkeys(x, origin)
-    return chain.apply(x, params, i, origin=origin)
-
-
-def _rescale_node_params(node: Any, params: Any, scales: np.ndarray, scaled_shapes: np.ndarray) -> Any:
-    """Rescale drawn transform params for the leading pre-resize segment when decoding at reduced DCT scale."""
-    from ..transforms import CenterCrop, RandomCrop, RandomResizedCrop, Resize
-
-    if node is None or params is None:
-        return params
-    if isinstance(node, CompiledPipeline):
-        return _rescale_node_params(node.transform, params, scales, scaled_shapes)
-
-    if isinstance(node, Compose):
-        out = list(params)
-        for idx, (op, p) in enumerate(zip(node.ops, params)):
-            if isinstance(op, RandomResizedCrop):
-                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
-                break
-            if isinstance(op, Resize):
-                if isinstance(p, dict) and "_in" in p:
-                    p2 = dict(p)
-                    p2["_in"] = scaled_shapes.copy()
-                    out[idx] = p2
-                break
-            if isinstance(op, MultiView):
-                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
-                break
-            if isinstance(op, (RandomCrop, CenterCrop)):
-                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
-                break
-            if isinstance(op, (RandomApply, RandomChoice)):
-                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
-                continue
-            if isinstance(p, dict) and "_in" in p:
-                p2 = dict(p)
-                p2["_in"] = scaled_shapes.copy()
-                out[idx] = p2
-        return out
-
-    if isinstance(node, MultiView):
-        p2 = dict(params)
-        p2["branches"] = [
-            _rescale_node_params(br, bp, scales, scaled_shapes) for br, bp in zip(node.branches, params["branches"])
-        ]
-        if "_in" in p2:
-            p2["_in"] = scaled_shapes.copy()
-        return p2
-
-    if isinstance(node, RandomApply):
-        p2 = dict(params)
-        p2["inner"] = _rescale_node_params(node.op, params["inner"], scales, scaled_shapes)
-        if "_in" in p2:
-            p2["_in"] = scaled_shapes.copy()
-        return p2
-
-    if isinstance(node, RandomChoice):
-        p2 = dict(params)
-        p2["inner"] = [
-            _rescale_node_params(sub, sp, scales, scaled_shapes) for sub, sp in zip(node.ops, params["inner"])
-        ]
-        if "_in" in p2:
-            p2["_in"] = scaled_shapes.copy()
-        return p2
-
-    if isinstance(node, RandomResizedCrop):
-        p2 = dict(params)
-        box = np.asarray(params["box"], dtype=np.float32).copy()
-        inv = (1.0 / scales.astype(np.float32))[:, None]
-        box *= inv
-        h_lim = scaled_shapes[:, 0].astype(np.float32)
-        w_lim = scaled_shapes[:, 1].astype(np.float32)
-        box[:, 0] = np.clip(box[:, 0], 0.0, h_lim)
-        box[:, 2] = np.clip(box[:, 2], box[:, 0], h_lim)
-        box[:, 1] = np.clip(box[:, 1], 0.0, w_lim)
-        box[:, 3] = np.clip(box[:, 3], box[:, 1], w_lim)
-        p2["box"] = box
-        p2["_in"] = scaled_shapes.copy()
-        return p2
-
-    if isinstance(node, (RandomCrop, CenterCrop)):
-        p2 = dict(params)
-        p2["start"] = np.asarray(params["start"], dtype=np.int64) // scales[:, None]
-        p2["_in"] = scaled_shapes.copy()
-        return p2
-
-    if isinstance(params, dict) and "_in" in params:
-        p2 = dict(params)
-        p2["_in"] = scaled_shapes.copy()
-        return p2
-    return params
-
-
-def rescale_params_for_dct(
-    chain: Any,
-    params: Any,
-    dct_scales: np.ndarray,
-    full_shapes: np.ndarray,
-    base_boxes: np.ndarray,
-) -> Any:
-    """Adjust drawn ``params`` for per-sample DCT downscale denominators ``dct_scales`` (no-op if all 1)."""
-    scales = np.asarray(dct_scales, dtype=np.int64).reshape(-1)
-    if len(scales) == 0 or np.all(scales == 1):
-        return params
-    full = np.asarray(full_shapes, dtype=np.int64)
-    base = np.asarray(base_boxes, dtype=np.int64)
-    nd = base.shape[1] // 2
-    s_col = scales[:, None]
-    full_s = np.where(s_col == 1, full, -(-full // s_col))
-    base_lo_s = np.where(s_col == 1, base[:, :nd], np.maximum(base[:, :nd], 0) // s_col)
-    base_hi_s = np.where(s_col == 1, base[:, nd:], np.minimum(full_s, -(-np.maximum(base[:, nd:], 0) // s_col)))
-    scaled_base_shapes = np.maximum(base_hi_s - base_lo_s, 0)
-    return _rescale_node_params(chain, params, scales, scaled_base_shapes)
+    rep = np.repeat(np.arange(n), frames)
+    f = np.asarray(clip, np.int64).reshape(-1)
+    lo = np.concatenate([f[:, None], spatial_lo[rep]], 1)
+    hi = np.concatenate([(f + 1)[:, None], spatial_hi[rep]], 1)
+    offsets = np.arange(0, n * frames + 1, frames, dtype=np.int64)
+    return RegionBoxes(np.concatenate([lo, hi], 1).astype(np.int64), offsets)
 
 
 @dataclass(frozen=True)
 class Records:
     """Where each record's bytes are and what its codec needs to address them.
 
-    fid, pos: each record's blob (file id into ``files``, byte offset); meta: per-record arrays the codec reads
-    (e.g. h, w, mcu_h, mcu_w, sos_end); ragged, ragged_off: every record's unit sizes back to back, and where each
-    record's start; static: meta shared by every record (e.g. dtype, compression).
+    ``fid``, ``pos``: each record's blob (file id into ``files``, byte offset). ``meta``: per-record arrays the codec
+    reads. ``ragged``, ``ragged_off``: every record's unit sizes back to back, and where each record starts.
+    ``static``: meta shared by every record.
     """
 
     files: list[str]
@@ -266,8 +109,7 @@ class Records:
         return len(self.fid)
 
     def __getstate__(self):
-        """Records built from a RecordIndex pickle as the index (its directory), so a spawned worker memory-maps the
-        node's pages instead of receiving a private copy of every column."""
+        """Records built from a RecordIndex pickle as the index, so a spawned worker memory-maps its pages."""
         if self.source is None:
             return self.__dict__
         return {"source": self.source, "static": self.static}
@@ -286,29 +128,35 @@ class Records:
 
     @staticmethod
     def from_index(index, meta_columns, static=None) -> Records:
-        """From a RecordIndex with columns fid, pos and ``meta_columns`` and one ragged column of unit sizes."""
+        """From a RecordIndex with columns ``fid``, ``pos`` and ``meta_columns`` and one ragged column of unit sizes."""
         meta = {k: np.asarray(index.columns[k]) for k in meta_columns}
-        return Records(list(index.files), np.asarray(index.columns["fid"], np.int64),
-                       np.asarray(index.columns["pos"], np.int64), meta, np.asarray(index.ragged),
-                       np.asarray(index.ragged_off, np.int64), dict(static or {}),
-                       (index, tuple(meta_columns)))  # fmt: skip
+        return Records(
+            list(index.files),
+            np.asarray(index.columns["fid"], np.int64),
+            np.asarray(index.columns["pos"], np.int64),
+            meta,
+            np.asarray(index.ragged),
+            np.asarray(index.ragged_off, np.int64),
+            dict(static or {}),
+            (index, tuple(meta_columns)),
+        )
 
 
 @dataclass(frozen=True)
-class Plan:
-    """One batch. Per sample: rows (sampling-index rows), record, label (or None), base (the sampling box in record
-    coordinates), params (drawn inside base), boxes (the enclosing region read, record coordinates), units (CSR unit
-    ids). Per piece (each sample's header, then each unit): piece_sample, piece_unit (-1 for a header), fid, offset,
-    size. reads: the coalesced reads covering every piece. regions: exact multi-box CSR ``Regions`` in record
-    coordinates that produced ``units``. A codec with leading axes (``lead_dims``: video's frames) has ``lead`` of
-    them first in ``base`` and ``boxes``, and ``clip`` (n, frames): the frame numbers each sample's clip is."""
+class DecodePlan:
+    """One batch of byte ranges, with no augmentation parameters.
+
+    Per sample: ``rows`` (sampling-index rows), ``record``, ``label`` (or None), ``base`` (the sampling box in record
+    coordinates), ``boxes`` (the enclosing region, record coordinates), ``units`` (CSR unit ids). Per piece (each
+    sample's header, then each unit): ``piece_sample``, ``piece_unit`` (``-1`` for a header), ``fid``, ``offset``,
+    ``size``. ``reads``: the coalesced reads covering every piece. A codec with a leading axis (video frames,
+    ``lead``) stores ``clip`` ``(n, frames)``: the frame ids each sample keeps. ``region_boxes`` / ``region_offsets``
+    are the CSR boxes that produced ``units`` (None when each sample had one box). ``dct_scales`` is an optional
+    per-sample denominator in ``{1, 2, 4, 8}`` for restart-JPEG ``"auto"`` decode.
+    """
 
     rows: np.ndarray
     record: np.ndarray
-    label: np.ndarray | None
-    base: np.ndarray
-    params: Any
-    boxes: np.ndarray
     units: Units
     piece_sample: np.ndarray
     piece_unit: np.ndarray
@@ -316,27 +164,25 @@ class Plan:
     offset: np.ndarray
     size: np.ndarray
     reads: Coalesced
-    regions: Regions | None = None
+    base: np.ndarray
+    boxes: np.ndarray
+    codec: str
+    label: np.ndarray | None = None
     lead: int = 0
     clip: np.ndarray | None = None
+    region_boxes: np.ndarray | None = None
+    region_offsets: np.ndarray | None = None
+    dct_scales: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.rows)
 
-    def slim(self) -> Plan:
-        """This plan without its per-piece arrays (pieces, units, reads, regions).
-
-        What remains (rows, record, label, base, params, boxes) is all a consumer of an already prepared decode needs,
-        and it is a few KB instead of tens of MB when a worker hands the plan to the main process.
-        """
+    def slim(self) -> DecodePlan:
+        """This plan without its per-piece arrays. What remains is enough for a consumer of an already prepared decode."""
         empty = np.zeros(0, np.int64)
-        return Plan(
+        return DecodePlan(
             self.rows,
             self.record,
-            self.label,
-            self.base,
-            self.params,
-            self.boxes,
             Units(np.zeros(len(self) + 1, np.int64), empty),
             empty,
             empty,
@@ -344,14 +190,20 @@ class Plan:
             empty,
             empty,
             Coalesced(empty, empty, empty, empty, empty),
-            None,
+            self.base,
+            self.boxes,
+            self.codec,
+            self.label,
             self.lead,
             self.clip,
+            None,
+            None,
+            self.dct_scales,
         )
 
     @property
     def spatial_base(self) -> np.ndarray:
-        """``base`` without the leading axes: the box the chain draws inside."""
+        """``base`` without the leading axes."""
         nd = self.base.shape[1] // 2
         return np.concatenate([self.base[:, self.lead : nd], self.base[:, nd + self.lead :]], 1)
 
@@ -363,175 +215,165 @@ class Plan:
 
     @property
     def origin(self) -> np.ndarray:
-        """Where each sample's region starts inside its base box: the chain's ``origin``."""
+        """Where each sample's region starts inside its base box."""
         nd = self.base.shape[1] // 2
         return self.boxes[:, self.lead : nd] - self.base[:, self.lead : nd]
 
-
-# Bytes two ranges of one file may lie apart and still be read as one. A restart-coded unit (a JPEG MCU segment) ends
-# 2 bytes before the next one starts (the RSTn marker between them), so a gap of 0 turns every neighbouring pair of a
-# crop into its own read (~170k preads for one 128-image multi-view batch, ~3k at 16). 16 bridges the marker (and an
-# odd skipped tiny unit), so the extra bytes read are about the markers themselves. Larger gaps are for storage whose
-# requests cost much more than bytes; ``gap=0`` merges only ranges that touch or overlap.
-COALESCE_GAP = 16
-
-
-class Planner:
-    def __init__(
-        self,
-        codec,
-        records: Records,
-        chain: Any = None,
-        *,
-        index: SamplingIndex | None = None,
-        sampler: Sampler | None = None,
-        gap: int = COALESCE_GAP,
-        full_decode: bool = False,
-        windows: ClipWindows | None = None,
-    ):
-        self.codec, self.records, self.chain = codec, records, chain
-        self.full_decode = bool(full_decode)
-        self.windows = windows
-        if int(getattr(codec, "lead_dims", 0)) and windows is None:
-            raise ValueError(f"{type(codec).__name__} samples clips: pass windows=ClipWindows(frames, stride)")
-        self.index = index if index is not None else SamplingIndex.whole(len(records))
-        self.sampler = sampler if sampler is not None else Uniform()
-        self.gap = int(gap)
-
-    def plan(
-        self, rng: np.random.Generator | None, n: int, rows=None, *, full_decode: bool = False, draw_rngs: Any = None
-    ) -> Plan:
-        """A plan for ``n`` samples drawn by the sampler (or for the given sampling-index rows).
-
-        When ``full_decode=True`` (used by ``reference=True``, or always for a planner built with
-        ``full_decode=True``), skips selective region pushdown and plans full-base unit reads while still drawing
-        identical transform parameters from ``rng``.
-
-        ``draw_rngs`` (a :class:`~stable_datasets.loading._rng.SampleRngs`) replaces ``rng`` for the chain's parameter
-        draws: each sample then draws from its own generator keyed on ``(seed, epoch, sample_pos)``, independent of
-        batch composition. ``rng`` is still what the sampler uses to pick ``rows`` when none are given.
-        """
-        full_decode = full_decode or self.full_decode
-        rec, codec = self.records, self.codec
-        rows = self.sampler.draw(rng, self.index, n) if rows is None else np.asarray(rows, np.int64)
-        record = np.asarray(self.index.record, np.int64)[rows]
-        full = codec.shapes(rec.meta, record)
-        nd = full.shape[1]
-        lead = int(getattr(codec, "lead_dims", 0))
-        base = self._base(rng if draw_rngs is None else draw_rngs.counter, rows, full, lead)
-        base = np.concatenate([np.clip(base[:, :nd], 0, full), np.clip(base[:, nd:], 0, full)], 1)
-        sd = nd - lead
-        base_shapes = base[:, nd + lead :] - base[:, lead:nd]
-        params = _chain_draw(self.chain, rng if draw_rngs is None else draw_rngs, base_shapes)
-        clip = None if not lead else self.windows.frame_ids(base[:, 0])
-        if lead and not full_decode:
-            keep = _frame_positions(self.chain, clip.shape[1])
-            if keep is not None:
-                clip = clip[:, keep]
-        tubelet = self._tubelet(params, clip.shape[1]) if lead and not full_decode else None
-        if full_decode:
-            local_regions = Regions.full(base_shapes)
-        else:
-            local_regions = _chain_regions(self.chain, params, base_shapes)
-            # At reduced DCT scale 1/d (d > 1), bilinear roi_align runs in 1/d pixel space, so add a 1-scaled-pixel
-            # (= d full-res pixels) margin around each region box to prevent false border edges.
-            codec_scale = getattr(codec, "dct_scale", "1/1")
-            if codec_scale != "1/1" and local_regions.num_boxes > 0:
-                from ..codecs.jpeg import DCT_SCALE_DENOM, select_dct_scales
-
-                if codec_scale == "auto":
-                    per_sample_d = select_dct_scales(self.chain, params, base_shapes)
-                else:
-                    per_sample_d = np.full(len(rows), int(DCT_SCALE_DENOM.get(codec_scale, 1)), dtype=np.int64)
-                if np.any(per_sample_d > 1):
-                    pad = per_sample_d[local_regions.sample_ids()][:, None]
-                    b = local_regions.boxes.copy()
-                    b[:, :sd] -= pad
-                    b[:, sd:] += pad
-                    local_regions = Regions(b, local_regions.offsets, kind=local_regions.kind).clip(base_shapes)
-        record_regions = local_regions.translate(base[:, lead:nd]).clip(full[:, lead:])
-        if lead:
-            record_regions = _lift_clip(record_regions, clip, tubelet)
-        boxes = record_regions.bounding_boxes(full)
-        units = codec.cover(rec.meta, record, record_regions)
-        ustart, usize = codec.unit_ranges(rec.meta, rec.ragged, rec.ragged_off, record, units)
-        hsize = codec.header_size(rec.meta, record)
-        k = len(rows)
-        piece_sample = np.concatenate([np.arange(k, dtype=np.int64), units.sample()])
-        piece_unit = np.concatenate([np.full(k, -1, dtype=np.int64), units.ids])
-        start = np.concatenate([np.zeros(k, np.int64), ustart])
-        size = np.concatenate([hsize, usize]).astype(np.int64)
-        fid = rec.fid[record][piece_sample]
-        offset = rec.pos[record][piece_sample] + start
-        relocate = getattr(codec, "relocate", None)
-        if relocate is not None:
-            fid, offset = relocate(rec, record, piece_sample, piece_unit, start, fid, offset)
-        label = None if self.index.label is None else np.asarray(self.index.label)[rows]
-        return Plan(
-            rows,
-            record,
-            label,
-            base,
-            params,
-            boxes,
-            units,
-            piece_sample,
-            piece_unit,
-            fid,
-            offset,
-            size,
-            coalesce(fid, offset, size, self.gap),
-            record_regions,
-            lead,
-            clip,
-        )
-
-    def _base(self, rng, rows, full, lead):
-        """Each row's sampling box in record coordinates; for clips, the window the sampler placed."""
-        if not lead:
-            return self.index.boxes(rows, full)
-        nd = full.shape[1]
-        base = np.concatenate([np.zeros_like(full), full], 1)
-        if self.index.box is not None:
-            box = np.asarray(self.index.box, np.int64)[rows]
-            if box.shape[1] == 2 * nd:
-                base = box.copy()
-            elif box.shape[1] == 2 * lead:
-                base[:, :lead], base[:, nd : nd + lead] = box[:, :lead], box[:, lead:]
-            else:
-                raise ValueError(f"a clip index box has {box.shape[1]} columns, expected {2 * lead} or {2 * nd}")
-        start = self.windows.start(rng, base[:, 0], base[:, nd])
-        base[:, 0], base[:, nd] = start, start + self.windows.span
-        return base
-
-    def _tubelet(self, params, frames):
-        """The chain's tubelet ``PatchMask`` with its kept tubelets drawn for clips of ``frames`` frames, else None."""
-        found = _find_tubelet(self.chain, params)
-        if found is None:
+    @property
+    def regions(self) -> RegionBoxes | None:
+        """The CSR boxes passed to ``cover``, when the plan kept more than the enclosing box."""
+        if self.region_boxes is None or self.region_offsets is None:
             return None
-        op, p = found
-        idx = op.tubelet_indices(p, frames)
-        return idx, int(op.tubelet_size), p["_grid_hw"]
+        return RegionBoxes(self.region_boxes, self.region_offsets)
+
+
+@dataclass(frozen=True)
+class DecodeBinding:
+    """The codec and records a :class:`DecodePlan` is decoded against. Decoders read ``.codec`` and ``.records``."""
+
+    codec: Any
+    records: Records
+
+
+def _base_boxes(index, rows, full, lead, windows, rng) -> np.ndarray:
+    """Each row's sampling box in record coordinates. For clips, the window placed inside it."""
+    if not lead:
+        return index.boxes(rows, full)
+    nd = full.shape[1]
+    base = np.concatenate([np.zeros_like(full), full], 1)
+    if index.box is not None:
+        box = np.asarray(index.box, np.int64)[rows]
+        if box.shape[1] == 2 * nd:
+            base = box.copy()
+        elif box.shape[1] == 2 * lead:
+            base[:, :lead] = box[:, :lead]
+            base[:, nd : nd + lead] = box[:, lead:]
+        else:
+            raise ValueError(f"a clip index box has {box.shape[1]} columns, expected {2 * lead} or {2 * nd}")
+    if windows is None:
+        return base
+    start = windows.start(rng, base[:, 0], base[:, nd])
+    base = base.copy()
+    base[:, 0] = start
+    base[:, nd] = start + windows.span
+    return base
+
+
+def decode_plan(
+    codec,
+    records: Records,
+    rows,
+    *,
+    index=None,
+    windows=None,
+    rng: np.random.Generator | None = None,
+    regions=None,
+    clip: np.ndarray | None = None,
+    gap: int = COALESCE_GAP,
+    dct_scales: np.ndarray | None = None,
+) -> DecodePlan:
+    """A :class:`DecodePlan` for sampling-index ``rows``.
+
+    ``regions`` (record coordinates) selects the units. Without it, each row's sampling box is covered in full, and a
+    clip codec keeps the frames of ``clip`` or of ``windows`` (every frame of the window when ``clip`` is omitted).
+    ``dct_scales`` is stored for a restart-JPEG decoder configured with ``dct_scale="auto"``.
+    """
+    from .sampling import SamplingIndex
+
+    rows = np.asarray(rows, np.int64)
+    index = index if index is not None else SamplingIndex.whole(len(records))
+    record = np.asarray(index.record, np.int64)[rows]
+    full = codec.shapes(records.meta, record)
+    nd = full.shape[1]
+    lead = int(getattr(codec, "lead_dims", 0))
+    if lead and windows is None and clip is None and regions is None:
+        raise ValueError(f"{type(codec).__name__} samples clips: pass windows=ClipWindows(frames, stride) or clip=")
+    if rng is None:
+        rng = np.random.default_rng(0)
+    base = _base_boxes(index, rows, full, lead, windows, rng)
+    base = np.concatenate([np.clip(base[:, :nd], 0, full), np.clip(base[:, nd:], 0, full)], 1)
+    if clip is None and lead and windows is not None:
+        clip = windows.frame_ids(base[:, 0])
+    if regions is None:
+        spatial_lo, spatial_hi = base[:, lead:nd], base[:, nd + lead :]
+        if lead:
+            if clip is None:
+                raise ValueError("a clip plan needs clip frame ids when regions are omitted and windows is None")
+            covered = _frame_regions(clip, spatial_lo, spatial_hi)
+        else:
+            covered = RegionBoxes(
+                np.concatenate([spatial_lo, spatial_hi], 1).astype(np.int64),
+                np.arange(len(rows) + 1, dtype=np.int64),
+            )
+    else:
+        covered = _as_regions(regions, len(rows))
+    boxes = covered.bounding_boxes(full)
+    units = codec.cover(records.meta, record, covered)
+    ustart, usize = codec.unit_ranges(records.meta, records.ragged, records.ragged_off, record, units)
+    hsize = codec.header_size(records.meta, record)
+    k = len(rows)
+    piece_sample = np.concatenate([np.arange(k, dtype=np.int64), units.sample()])
+    piece_unit = np.concatenate([np.full(k, -1, dtype=np.int64), units.ids])
+    start = np.concatenate([np.zeros(k, np.int64), ustart])
+    size = np.concatenate([hsize, usize]).astype(np.int64)
+    fid = records.fid[record][piece_sample]
+    offset = records.pos[record][piece_sample] + start
+    relocate = getattr(codec, "relocate", None)
+    if relocate is not None:
+        fid, offset = relocate(records, record, piece_sample, piece_unit, start, fid, offset)
+    label = None if index.label is None else np.asarray(index.label)[rows]
+    scales = None if dct_scales is None else np.asarray(dct_scales, np.int32).reshape(-1)
+    if scales is not None and len(scales) != k:
+        raise ValueError(f"dct_scales has length {len(scales)}, the batch has {k}")
+    keep_regions = covered.boxes.shape[0] != k
+    return DecodePlan(
+        rows,
+        record,
+        units,
+        piece_sample,
+        piece_unit,
+        fid,
+        offset,
+        size,
+        coalesce(fid, offset, size, gap),
+        base,
+        boxes,
+        str(getattr(codec, "name", type(codec).__name__)),
+        label,
+        lead,
+        None if clip is None else np.asarray(clip, np.int64),
+        covered.boxes if keep_regions else None,
+        covered.offsets if keep_regions else None,
+        scales,
+    )
 
 
 _scratch = threading.local()
 
 
 def _scratch_buffer(n: int) -> np.ndarray:
-    """A thread-owned byte buffer of at least ``n`` bytes, reused across batches: a fresh multi-megabyte allocation is
-    mmap'd and page-faulted on every batch, which costs as much as the read it receives."""
+    """A thread-owned byte buffer of at least ``n`` bytes, reused across batches."""
     buf = getattr(_scratch, "buf", None)
     if buf is None or buf.size < n:
         buf = _scratch.buf = np.empty(max(n, 1 << 20) + (n >> 2), np.uint8)
     return buf[:n]
 
 
-def fetch(plan: Plan, source, *, reuse: bool = False, out: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+def piece_starts(plan: DecodePlan) -> np.ndarray:
+    """Where each piece starts in the buffer :func:`fetch` returns for ``plan``."""
+    r = plan.reads
+    at = np.concatenate(([0], np.cumsum(r.size)))
+    if len(r.size) == 0:
+        return np.empty(0, dtype=np.int64)
+    return at[r.read] + r.delta
+
+
+def fetch(plan: DecodePlan, source, *, reuse: bool = False, out: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads.
 
     ``reuse=True`` reads into a buffer the calling thread keeps between calls: the caller must be done with the bytes
-    (and hold no view of them) before it fetches again. ``out`` is a buffer of at least ``plan.reads.size.sum()`` bytes
-    to read into instead (shared or pinned memory, so the bytes need no further copy)."""
+    before it fetches again. ``out`` is a buffer of at least ``plan.reads.size.sum()`` bytes to read into instead.
+    """
     r = plan.reads
     at = np.concatenate(([0], np.cumsum(r.size)))
     if out is not None:
@@ -551,11 +393,12 @@ def fetch(plan: Plan, source, *, reuse: bool = False, out: np.ndarray | None = N
 
 @dataclass
 class MappedBytes:
-    """A batch's bytes left in place: ``piece_start`` holds each piece's address inside a memory map of its file, so a
-    native reader uses the bytes with no copy. ``keep`` pins the maps; :meth:`materialize` is the ordinary ``fetch``
-    for a consumer that needs a buffer."""
+    """A batch's bytes left in place: each piece's address is inside a memory map of its file.
 
-    plan: Plan
+    ``keep`` pins the maps. :meth:`materialize` copies them into the ordinary :func:`fetch` buffer.
+    """
+
+    plan: DecodePlan
     source: Any
     keep: list
 
@@ -563,9 +406,8 @@ class MappedBytes:
         return fetch(self.plan, self.source, reuse=True)
 
 
-def fetch_mapped(plan: Plan, source) -> tuple[MappedBytes, np.ndarray] | None:
-    """:class:`MappedBytes` of ``plan``'s reads and the address of each piece, or ``None`` when ``source`` cannot map
-    them (a remote or wrapped source, ``direct`` reads): use :func:`fetch`."""
+def fetch_mapped(plan: DecodePlan, source) -> tuple[MappedBytes, np.ndarray] | None:
+    """:class:`MappedBytes` of ``plan``'s reads and the address of each piece, or None when ``source`` cannot map them."""
     mapper = getattr(source, "map_ranges", None)
     if mapper is None or len(plan.reads.size) == 0:
         return None
@@ -577,85 +419,62 @@ def fetch_mapped(plan: Plan, source) -> tuple[MappedBytes, np.ndarray] | None:
     return MappedBytes(plan, source, keep), addr[r.read] + r.delta
 
 
-def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
-    """Sample i's region decoded by the codec's reference decoder, as a torch tensor with channels first (images)
-    or the array's own axes (volumes); a codec of several aligned arrays gives ``{name: tensor}``."""
-    import torch
-
-    mine = np.flatnonzero(plan.piece_sample == i)
-    head_piece = mine[plan.piece_unit[mine] == -1][0]
-    units = mine[plan.piece_unit[mine] >= 0]
-    header = buf[piece_start[head_piece] : piece_start[head_piece] + plan.size[head_piece]]
-    pieces = [buf[piece_start[p] : piece_start[p] + plan.size[p]] for p in units]
-    r = int(plan.record[i])
-    codec, row = planner.codec, planner.records.row(r)
-    if plan.lead:
-        x = codec.decode_units(header, pieces, plan.piece_unit[units], row, plan.boxes[i], frames=plan.clip[i])
-        return torch.from_numpy(np.ascontiguousarray(x)).permute(0, 3, 1, 2)
-    x = codec.decode_units(header, pieces, plan.piece_unit[units], row, plan.boxes[i])
-    if isinstance(x, Mapping):
-        return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in x.items()}
-    t = torch.from_numpy(np.ascontiguousarray(x))
-    return t.permute(2, 0, 1) if codec.channels_last else t[None]
+def reference_decode(plan: DecodePlan, binding: DecodeBinding, buf: np.ndarray, piece_start: np.ndarray) -> list:
+    """Each sample decoded by ``binding.codec.decode_units`` (numpy). A clip codec receives ``frames=plan.clip[i]``."""
+    codec = binding.codec
+    out = []
+    for i in range(len(plan)):
+        mine = np.flatnonzero(plan.piece_sample == i)
+        head = mine[plan.piece_unit[mine] == -1][0]
+        units = mine[plan.piece_unit[mine] >= 0]
+        header = buf[piece_start[head] : piece_start[head] + plan.size[head]]
+        pieces = [buf[piece_start[p] : piece_start[p] + plan.size[p]] for p in units]
+        row = binding.records.row(int(plan.record[i]))
+        kwargs = {"frames": plan.clip[i]} if plan.lead else {}
+        out.append(codec.decode_units(header, pieces, plan.piece_unit[units], row, plan.boxes[i], **kwargs))
+    return out
 
 
-def prepare_decode(plan: Plan, planner: Planner, buf: np.ndarray, piece_start: np.ndarray, decode_fast: Any) -> Any:
-    """The CPU half of a decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
-    entry = None if decode_fast is None else decode_fast.entry
-    if entry is None or entry.prepare is None:
-        return None
-    return entry.prepare(plan, planner, buf, piece_start)
-
-
-def decode_plan_canvas(
-    plan: Plan,
-    planner: Planner,
-    buf: np.ndarray,
-    piece_start: np.ndarray,
-    *,
-    decode_fast: Any = None,
+def decode_batch(
+    plan: DecodePlan,
+    raw_bytes,
     device: str = "cpu",
-    prepared: Any = None,
-) -> tuple[Any | None, list | None, Any, np.ndarray, np.ndarray]:
-    """Decode ``plan`` preserving a decode-stage ``DecodedCanvas`` when matched (avoiding per-sample slicing in the view stage).
+    *,
+    records: Records,
+    codec=None,
+    reference: bool = False,
+):
+    """Decode ``plan`` from the buffer :func:`fetch` returned.
 
-    ``prepared`` is :func:`prepare_decode`'s result when a worker already ran it (then ``plan`` may be ``Plan.slim()``).
-
-    Returns ``(canvas_or_none, decoded_list_or_none, effective_params, effective_origins, dct_scales)``.
+    The registered decoder for ``(codec, signature, device)`` runs when it is available. A missing CUDA decoder falls
+    back to the CPU decoder for the same signature, then to :func:`reference_decode`. ``reference=True`` skips the
+    registry. Returns the decoder's value (a ``DecodedCanvas`` for the image and video entries) or a list of arrays.
     """
-    n = len(plan)
-    if decode_fast is not None and decode_fast.entry is not None:
-        extra = {} if prepared is None else {"prepared": prepared}
-        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device, **extra)
-        dct_scales = canvas.dct_scales
-        eff_origin = canvas.scaled_origin_in_base(plan.spatial_base)
-        eff_params = rescale_params_for_dct(
-            planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.spatial_base
-        )
-        return canvas, None, eff_params, eff_origin, dct_scales
+    from ..codecs import get
+    from ..codecs.registry import codec_signature, ensure_decode_paths, lookup_decode, normalize_device
 
-    decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(n)]
-    codec_denom = getattr(planner.codec, "dct_denom", None)
-    if codec_denom is not None and int(codec_denom) > 1:
-        d = int(codec_denom)
-        dct_scales = np.full(n, d, dtype=np.int32)
-        full = planner.codec.shapes(planner.records.meta, plan.record)
-        nd = plan.base.shape[1] // 2
-        box_lo_s = np.maximum(plan.boxes[:, :nd], 0) // d
-        base_lo_s = np.maximum(plan.base[:, :nd], 0) // d
-        eff_origin = box_lo_s - base_lo_s
-        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, full, plan.base)
-        return None, decoded, eff_params, eff_origin, dct_scales
+    ensure_decode_paths()
 
-    return None, decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
+    codec = codec if codec is not None else get(plan.codec)
+    binding = DecodeBinding(codec, records)
+    buf = np.asarray(raw_bytes, np.uint8)
+    starts = piece_starts(plan)
+    if reference:
+        return reference_decode(plan, binding, buf, starts)
+    dev = normalize_device(device)
+    sig = codec_signature(codec)
+    entry = lookup_decode(codec.name, sig, dev)
+    if entry is not None and entry.is_available():
+        return entry.fn(plan, binding, buf, starts, device=dev)
+    if dev != "cpu":
+        cpu = lookup_decode(codec.name, sig, "cpu")
+        if cpu is not None and cpu.is_available():
+            from ..core.fallbacks import warn_once
 
-
-def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
-    """Execute a plan: read, decode via decode-stage ``FAST`` (when provided) or reference, and apply the chain."""
-    buf, piece_start = fetch(plan, source)
-    canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
-        plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
-    )
-    if canvas is not None:
-        decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-    return [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
+            warn_once(
+                f"decode:{codec.name}:{dev}",
+                f"no {dev} decoder for {codec.name!r} {sig!r}: decoding this batch on the CPU",
+                stacklevel=2,
+            )
+            return cpu.fn(plan, binding, buf, starts, device="cpu")
+    return reference_decode(plan, binding, buf, starts)

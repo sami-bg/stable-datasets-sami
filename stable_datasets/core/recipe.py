@@ -3,7 +3,7 @@ different layout of it straight from the download.
 
 ``BaseDatasetBuilder.__new__`` makes one :class:`BuilderRecipe` per call and hands each split's dataset to the user:
 an ordinary dataset when the canonical store is on disk, a :class:`~stable_datasets.core.lazy.LazyStableDataset` that builds
-it on first access when it is not. The same recipe is what ``loader.materialize(...)`` uses to write a layout in a
+it on first access when it is not. The same recipe is what ``ds.materialize(...)`` uses to write a layout in a
 single pass from the download (``materialize_builder``), so a dataset that was never built is never written twice.
 """
 

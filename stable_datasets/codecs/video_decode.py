@@ -10,7 +10,7 @@ read directly.
     h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once from the store's slice records (no
                  host parse of the bytes: a CPU worker builds the slice table, the main process copies the batch's bytes
                  and runs the kernels), and one kernel writes the RGB canvas.
-    mp4-clips, cpu:   PyAV seeks each clip's closed GOP in its whole MP4 (a "compact" store: High profile, B-frames), decodes
+    mp4-clips, cpu:   PyAV seeks each clip's closed GOP in its whole MP4 (a high-profile store: B-frames), decodes
                  forward, and the planes become RGB as above.
     mp4-clips, cuda:  ``NvdecPool``: up to 16 threads, each with its own CUDA stream and torchcodec NVDEC decoder, decode
                  the batch's clips concurrently into the canvas. Without NVDEC (no CUDA, a CPU torchcodec) the loader's CPU
@@ -155,7 +155,7 @@ def fast_decode_mp4_nvdec(plan, planner, buf, piece_start, *, device: str | None
         warn_once(
             f"mp4:nvdec-to-cpu:{str(e)[:80]}",
             f"NVDEC could not decode this batch ({e}): decoding it on the CPU with PyAV",
-            fix="check the NVIDIA driver and that torchcodec is a CUDA build; use VideoStorage(preset='fast') for the Triton decoder",
+            fix="check the NVIDIA driver and that torchcodec is a CUDA build; use VideoStorage(profile='baseline') for the Triton decoder",
             stacklevel=3,
         )
         cpu = fast_decode_mp4_cpu(plan, planner, buf, piece_start)
@@ -400,10 +400,9 @@ def fast_decode_jpeg_frames_cuda(
 
 
 def register_video_fast_paths() -> None:
-    """Register the decode-stage ``decode`` entries of the video codecs (``h264``, ``mp4-clips`` and ``video-jpeg``,
-    signature ``clips``)."""
-    from ..transforms.kernels.registry import cuda_triton_available, register_fast
+    """Register the decoders of ``h264``, ``mp4-clips`` and ``video-jpeg`` (signature ``clips``)."""
     from .nvdec import nvdec_available, nvdec_unavailable
+    from .registry import cuda_triton_available, register_decode
 
     for codec, cpu, cuda, cpu_name, cuda_name, approx, prepare in (
         (
@@ -425,17 +424,8 @@ def register_video_fast_paths() -> None:
             _prepare_jpeg_frames,
         ),
     ):
-        register_fast(
-            "decode",
-            codec,
-            ("clips",),
-            "cpu",
-            name=cpu_name,
-            fn=cpu,
-            overwrite=True,
-        )
-        register_fast(
-            "decode",
+        register_decode(codec, ("clips",), "cpu", name=cpu_name, fn=cpu, overwrite=True)
+        register_decode(
             codec,
             ("clips",),
             "cuda",
@@ -446,11 +436,10 @@ def register_video_fast_paths() -> None:
             available=cuda_triton_available,
             overwrite=True,
         )
-    register_fast(
-        "decode", Mp4Clips.name, ("clips",), "cpu", name="video.mp4_cpu_av", fn=fast_decode_mp4_cpu, overwrite=True
+    register_decode(
+        Mp4Clips.name, ("clips",), "cpu", name="video.mp4_cpu_av", fn=fast_decode_mp4_cpu, overwrite=True
     )
-    register_fast(
-        "decode",
+    register_decode(
         Mp4Clips.name,
         ("clips",),
         "cuda",

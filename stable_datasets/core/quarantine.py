@@ -1,7 +1,7 @@
 """Quarantine: keep going past the few bad items of a real-world dataset, and keep a record of them.
 
     ds = load_dataset("MyScrape", split="train", on_error="quarantine", max_corrupt_ratio=0.02)
-    fast = ds.materialize(None, max_side=256, on_error="quarantine")
+    fast = ds.materialize(max_side=256, on_error="quarantine")
     ds.quarantine_report()                  # total / retryable / permanent, top reasons, path of quarantine.jsonl
     ds = ds.retry_quarantined()             # tries the retryable ones again; the ones that work are appended
 

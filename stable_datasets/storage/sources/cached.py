@@ -158,7 +158,7 @@ class CachedSource:
         block_size: bytes per block in block mode (default 8 MiB; at least 4096).
         warm_blocking: fragment mode: wait for a file to be copied before serving its first read from the cache, instead
             of reading the upstream meanwhile.
-        prefetch_batches: batches ahead ``PlanLoader`` prefetches in each worker (0: none); ``prefetch_bytes``: bytes
+        prefetch_batches: batches to prefetch ahead (0: none); ``prefetch_bytes``: bytes
             scheduled and not yet local at once; ``prefetch_threads``: background fetch threads per process.
         touch_interval: seconds between recency updates of one hot block (0: every hit; tests of LRU order use 0).
         wait_timeout: seconds a read waits for a block another process is downloading before it reads the upstream itself.

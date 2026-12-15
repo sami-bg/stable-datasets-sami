@@ -1,14 +1,14 @@
 """A dataset that is not on disk yet: it holds its recipe and builds on first access.
 
     ds = CIFAR10(split="train")        # instant; nothing is downloaded or built
-    len(ds), ds[0], ds.loader(...)     # the first access builds the canonical store (once), then it is an ordinary dataset
+    len(ds), ds[0], ds.decode_loader(32)  # the first access builds the canonical store (once), then it is an ordinary dataset
     ds = ds.download()                 # the same, spelled out
 
 ``BaseDatasetBuilder`` returns a :class:`LazyStableDataset` when the split it was asked for has no store yet, and an
 ordinary :class:`~stable_datasets.core.dataset.StableDataset` bound to the store when it has. The shell knows what a
 dataset knows without data (``features``, ``info``, the format and transform of its views); the first read of anything
 else (rows, length, storage, backend) resolves its :class:`Binding` and the shell becomes the dataset. Until then
-``loader.materialize(...)`` can write the store a loader wants directly from the download, so no raw copy is made.
+``ds.materialize(...)`` writes a task copy. A store that is not on disk yet is built from the download in one pass.
 """
 
 from __future__ import annotations

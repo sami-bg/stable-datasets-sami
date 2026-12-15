@@ -1,7 +1,7 @@
 """Storage layouts: how a split is written to its cache and read back.
 
     from stable_datasets.storage import VideoStorage
-    ds = SomethingSomethingV2(split="train", storage=VideoStorage(fps=7.5, short_edge=256))
+    ds = SomethingSomethingV2(split="train", storage=VideoStorage(fps=7.5, short_edge_px=256))
 
 Layouts: ``RowStorage`` (one Lance row per example, the default), ``ResizedImageStorage`` (rows whose images are
 reduced restart-coded JPEGs), ``TileStorage`` (slides as a grid of tiles per pyramid level), ``VideoFramesStorage``
@@ -24,6 +24,7 @@ _WHERE = {
     "VideoFramesStorage": "video_frames",
     "VideoStorage": "video",
     "VolumeStorage": "volume",
+    "write_lance": "lance_writer",
 }
 
 __all__ = list(_WHERE)

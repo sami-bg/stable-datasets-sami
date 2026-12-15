@@ -1,12 +1,14 @@
-"""Re-encode: change how a store's media are encoded without a second copy of it.
+"""In-place materialize: change how a store's media are encoded without a second copy of it.
 
-    fast = ds.reencode(max_side=256)                      # in place: every fragment rewritten, one commit each
-    fast = ds.reencode(into="/scratch/tok", tokenizer=t)  # a sibling store, resumable, for a changed schema
-    fast = ds.reencode(into="/scratch/c10", free_source=True, max_side=64)  # ... freeing each source fragment as it goes
+``StableDataset.materialize(..., inplace=True)`` calls :func:`reencode_dataset`.
 
-Options are those of :meth:`StableDataset.materialize` (the codec's prep: ``max_side`` / ``quality`` /
-``restart_interval`` for images, ...). Where ``materialize`` writes a whole new store next to the source, so the disk
-holds both, ``reencode`` works one Lance fragment at a time (:mod:`stable_datasets.storage.rewrite`):
+    fast = ds.materialize(max_side=256, inplace=True)
+    fast = ds.materialize(tokenizer=t, inplace=True, into="/scratch/tok")
+    fast = ds.materialize(max_side=64, inplace=True, into="/scratch/c10", free_source=True)
+
+Options are those of :meth:`StableDataset.materialize`. A separate ``materialize`` writes a whole new store next to
+the source, so the disk holds both. ``inplace=True`` works one Lance fragment at a time
+(:mod:`stable_datasets.storage.rewrite`):
 
 * **in place** (the default): Lance's ``Rewrite`` transaction swaps each fragment for its re-encoded self and
   ``cleanup_old_versions`` deletes the old file, so the store never grows by more than about one fragment, and a crash
@@ -18,11 +20,10 @@ holds both, ``reencode`` works one Lance fragment at a time (:mod:`stable_datase
 
 Nothing here is a journal of its own: Lance's manifest is the commit point, and the progress is metadata Lance keeps
 (a table entry in place, a transaction property in the sibling). ``materialize.json`` records the new options and
-the previous ones in its chain, so chained ``materialize`` / ``reencode`` calls warn about upscaling and double lossy
-encodes.
+the previous ones in its chain, so chained ``materialize`` calls warn about upscaling and double lossy encodes.
 
-``reencode`` on a canonical cache makes that cache the re-encoded one (a warning says so); datasets and loaders open on
-the old version should be opened again.
+An in-place materialize of a canonical cache makes that cache the re-encoded one (a warning says so); datasets open
+on the old version should be opened again.
 """
 
 from __future__ import annotations
@@ -65,7 +66,7 @@ def reencode_dataset(
     on_error: str = "raise",
     max_corrupt_ratio: float | None = None,
 ):
-    """``ds.reencode``: ``ds`` re-encoded in place, or into the store ``into`` (see the module docstring)."""
+    """``ds`` re-encoded in place, or into the store ``into`` (see the module docstring)."""
     from ..codecs.video import VideoPrep
     from ..storage.resized import ResizedImageStorage
     from ..storage.rewrite import convert_into, drop_packs, is_pending, rewrite_in_place
