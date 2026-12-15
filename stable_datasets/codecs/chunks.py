@@ -42,7 +42,8 @@ def _compressor(name: str, level: int | None):
     raise ValueError(f"compression must be one of {COMPRESSIONS}, got {name!r}")
 
 
-def _decompressor(name: str):
+def decompressor(name: str):
+    """Return a callable that decompresses one chunk blob for ``name`` in ``COMPRESSIONS``."""
     if name == "zstd":
         import zstandard
 
@@ -57,6 +58,9 @@ def _decompressor(name: str):
     if name == "none":
         return bytes
     raise ValueError(f"compression must be one of {COMPRESSIONS}, got {name!r}")
+
+
+_decompressor = decompressor
 
 
 def chunk_boxes(shape: Sequence[int], chunk: Sequence[int]) -> np.ndarray:
@@ -136,3 +140,6 @@ class Chunks:
             dst = tuple(slice(x - s, y - s) for x, y, s in zip(a, b, lo))
             out[dst] = data[src]
         return out
+
+
+__all__ = ["COMPRESSIONS", "Chunks", "chunk_boxes", "decompressor", "encode"]

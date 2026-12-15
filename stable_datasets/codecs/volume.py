@@ -24,7 +24,7 @@ import numpy as np
 
 from ..core.fallbacks import warn_once
 from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
-from .chunks import COMPRESSIONS, _compressor, _decompressor, chunk_boxes
+from .chunks import COMPRESSIONS, _compressor, _decompressor, chunk_boxes, decompressor
 from .prepare import Prep
 
 
@@ -490,3 +490,6 @@ class VolumeChunks:
                 chunks = dict(zip(local, blobs))
             out[name] = decode_region(chunks, meta, box, allow_missing=True)
         return out
+
+
+__all__ = ["decompressor"]
