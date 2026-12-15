@@ -436,9 +436,7 @@ def register_video_fast_paths() -> None:
             available=cuda_triton_available,
             overwrite=True,
         )
-    register_decode(
-        Mp4Clips.name, ("clips",), "cpu", name="video.mp4_cpu_av", fn=fast_decode_mp4_cpu, overwrite=True
-    )
+    register_decode(Mp4Clips.name, ("clips",), "cpu", name="video.mp4_cpu_av", fn=fast_decode_mp4_cpu, overwrite=True)
     register_decode(
         Mp4Clips.name,
         ("clips",),

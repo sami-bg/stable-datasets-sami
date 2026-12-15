@@ -372,5 +372,3 @@ def test_tissue_sampler_keeps_a_share_of_background():
     rows = Tissue(min_fraction=0.5, background=0.2).draw(np.random.default_rng(1), index, 20000)
     share = (index.tissue[rows] < 0.5).mean()
     assert share == pytest.approx(0.2, abs=0.02)
-
-

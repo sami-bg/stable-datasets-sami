@@ -368,7 +368,9 @@ def piece_starts(plan: DecodePlan) -> np.ndarray:
     return at[r.read] + r.delta
 
 
-def fetch(plan: DecodePlan, source, *, reuse: bool = False, out: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+def fetch(
+    plan: DecodePlan, source, *, reuse: bool = False, out: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads.
 
     ``reuse=True`` reads into a buffer the calling thread keeps between calls: the caller must be done with the bytes

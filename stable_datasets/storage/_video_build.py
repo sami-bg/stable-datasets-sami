@@ -399,7 +399,9 @@ def parser():
     )
     p.add_argument("videos", nargs="+", help="video files, directories (recursive) or .txt lists of paths")
     p.add_argument("--out", required=True, help="the lance store to write (resumed if it exists)")
-    p.add_argument("--short-edge-px", type=int, help="resize so the short edge is this many pixels (default: unchanged)")
+    p.add_argument(
+        "--short-edge-px", type=int, help="resize so the short edge is this many pixels (default: unchanged)"
+    )
     p.add_argument("--fps", type=float, help="keep about this many frames per second (default: every frame)")
     p.add_argument("--quality", type=int, default=90, help="JPEG quality (default 90)")
     p.add_argument("--restart-interval", type=int, default=1, help="JPEG: MCUs between restart markers (default 1)")

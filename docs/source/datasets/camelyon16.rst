@@ -72,10 +72,9 @@ Usage Example
     from stable_datasets.images import CAMELYON16
     from stable_datasets.loading import Tissue
     from stable_datasets.storage import TileStorage
-    from stable_datasets.transforms import Compose, Flip, Normalize, RandomCrop
 
     ds = CAMELYON16(split="train", storage=TileStorage(tile=512, levels=(1,), min_tissue=0.1))
-    loader = ds.loader(64, transforms=Compose(RandomCrop(224), Flip(), Normalize()), sampler=Tissue(0.5), workers=4)
+    loader = ds.decode_loader(64, sampler=Tissue(min_fraction=0.5), shuffle=True)
 
 References
 ----------

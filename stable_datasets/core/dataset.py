@@ -671,9 +671,7 @@ class StableDataset:
         """
         from ..loading.decode_loader import DecodeLoader
 
-        return DecodeLoader(
-            self, batch_size, frames=frames, stride=stride, windows=windows, columns=columns, **kwargs
-        )
+        return DecodeLoader(self, batch_size, frames=frames, stride=stride, windows=windows, columns=columns, **kwargs)
 
     # -- Internal helpers -----------------------------------------------------
 

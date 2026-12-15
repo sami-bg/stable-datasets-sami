@@ -3,18 +3,11 @@ stable-datasets
 
 .. rst-class:: lead
 
-   A comprehensive collection of stable, reproducible datasets for machine learning research.
+   Lance-backed datasets for images, time series/audio, and video: explicit storage, materialize, and decode-only loading.
 
-Welcome to the docs for stable-datasets.
-We recommend using ``python>=3.10``, and installation using ``uv``:
+Welcome to the docs for stable-datasets. We recommend Python 3.10+.
 
 .. tab-set::
-
-    .. tab-item:: uv
-
-        .. code-block:: bash
-
-            uv add stable-datasets
 
     .. tab-item:: pip
 
@@ -22,16 +15,18 @@ We recommend using ``python>=3.10``, and installation using ``uv``:
 
             pip install stable-datasets
 
+    .. tab-item:: from source
 
-If you would like to start testing or contribute to ``stable-datasets`` then please install this project from source with:
+        .. code-block:: bash
 
-.. code-block:: bash
+            git clone https://github.com/sami-bg/stable-datasets-sami.git
+            cd stable-datasets-sami
+            pip install -e ".[dev,docs]"
 
-    git clone https://github.com/rbalestr-lab/stable-datasets.git --single-branch
-    cd stable-datasets
-    pip install -e .
+Training pipelines (transforms, fused views, ``PlanLoader``, mixing) are documented in
+`stable-pretraining <https://github.com/sami-bg/stable-SSL>`_.
 
-Runnable scripts for each feature live in the repository's `examples/ <https://github.com/rbalestr-lab/stable-datasets/tree/main/examples>`_ directory.
+Runnable scripts live in the repository's `examples/ <https://github.com/sami-bg/stable-datasets-sami/tree/main/examples>`_ directory.
 
 .. toctree::
    :maxdepth: 2
@@ -39,20 +34,21 @@ Runnable scripts for each feature live in the repository's `examples/ <https://g
    :hidden:
 
    datasets/index
+   introduction/decode_loading
+   introduction/materialize
+   introduction/reencode
+   introduction/mixing
+   introduction/auto_materialize
+   introduction/auto_tune
    introduction/video_storage
    introduction/volume_storage
-   introduction/materialize
-   introduction/auto_materialize
-   introduction/reencode
-   introduction/resume
-   introduction/scaling
+   introduction/tile_storage
    introduction/remote
    introduction/cache
    introduction/shards
-   introduction/mixing
+   introduction/scaling
+   introduction/resume
    introduction/fallbacks
-   introduction/tile_storage
-   introduction/auto_tune
    introduction/contributing
 
 .. toctree::

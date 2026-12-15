@@ -1,36 +1,26 @@
-"""Materialize example: a small, fast copy of a dataset for one task, made once and reused. Downloads CIFAR-10 once."""
+"""Materialize a smaller image store, then decode batches from it."""
 
-import time
 from pathlib import Path
 
-from stable_datasets import ResizedImageStorage, load_dataset
+from stable_datasets import ResizedImageStorage, write_lance
 from stable_datasets.images import CIFAR10
-from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop
 
 
 def main() -> None:
-    canonical = load_dataset(CIFAR10, split="train")  # lossless; downloads once
-    print("canonical:", len(canonical), "rows,", canonical.features["image"])
+    ds = CIFAR10(split="train")
+    root = Path("materialize_demo")
+    root.mkdir(exist_ok=True)
 
-    # 1) the copy is made from the canonical cache (no download) and stored next to it; the second call reuses it
-    for attempt in range(2):
-        start = time.perf_counter()
-        small = canonical.materialize(None, max_side=24)
-        print(f"materialize call {attempt + 1}: {time.perf_counter() - start:.2f}s -> {small._cache_dir}")
+    small_path = root / "cifar48"
+    small = ds.materialize({"image": {"max_side": 48, "quality": 85}}, path=small_path)
+    same = ds.materialize(storage=ResizedImageStorage(max_side=48, quality=85), path=root / "cifar48_layout")
+    assert small._cache_dir == same._cache_dir
 
-    # 2) the same at a path of your choice; `overwrite=True` replaces a store made with other options
-    path = Path("/tmp/cifar10-16")
-    tiny = canonical.materialize(path, max_side=16, overwrite=True)
-    print("tiny:", tiny[0]["image"].size, "stored at", path)
+    batch = next(iter(small.decode_loader(8, shuffle=False)))
+    print("decode_loader batch image:", batch["image"].shape, batch["image"].dtype)
 
-    # 3) the same store, spelled as the storage layout it is written in
-    same = canonical.materialize(None, storage=ResizedImageStorage(max_side=24))
-    assert same._cache_dir == small._cache_dir
-
-    # 4) a materialized store loads through the planner with the fused decode and views
-    loader = small.loader(128, transforms=Compose(RandomResizedCrop(16), Flip(), Normalize()), shuffle=True, workers=2)
-    batch = next(iter(loader))
-    print("batch:", tuple(batch["image"].shape), batch["label"][:8].tolist())
+    subset = write_lance([small[i] for i in range(16)], root / "subset")
+    print("subset rows:", len(subset))
 
 
 if __name__ == "__main__":

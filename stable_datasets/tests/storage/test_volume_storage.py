@@ -252,5 +252,3 @@ def test_nvcomp_missing_falls_back_to_the_cpu_with_one_warning(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         codec.decode_units(None, [blobs[i] for i in ids], ids, row, box)
-
-

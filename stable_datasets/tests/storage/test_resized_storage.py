@@ -98,8 +98,6 @@ def test_the_image_column_is_a_blob_column_and_reads_back_as_bytes(tmp_path):
     assert [bytes(b) for b in ds.select([4, 1]).column("image")] == [bytes(images[4]), bytes(images[1])]
 
 
-
-
 # -- one primitive: the storage and materialize write the same bytes -----------------------------------------------------------
 
 
@@ -109,5 +107,3 @@ def test_storage_and_materialize_share_the_same_transcode(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(max_side=20, quality=75), size=(48, 36))
     for i, data in enumerate(ds.column("image")):
         assert data == ImagePrep.prepare(png(i, (48, 36)), max_side=20, quality=75)
-
-

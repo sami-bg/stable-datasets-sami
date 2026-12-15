@@ -31,8 +31,12 @@ Usage
     from stable_datasets.core.schema import VideoStorage
     from stable_datasets.video import Kinetics
 
-    ds = Kinetics(split="train", data_dir="/data/kinetics400", storage=VideoStorage(fps=7.5, short_edge=384))
-    loader = ds.loader(64, frames=16, shuffle=True)
+    ds = Kinetics(
+        split="train",
+        data_dir="/data/kinetics400",
+        storage=VideoStorage(codec="h264", profile="baseline", fps=7.5, short_edge_px=384),
+    )
+    loader = ds.decode_loader(64, frames=16, shuffle=True)
 
 Fields: ``video``, ``label`` (int32), ``class_name``, ``video_id``. See :doc:`/introduction/video_storage`.
 
