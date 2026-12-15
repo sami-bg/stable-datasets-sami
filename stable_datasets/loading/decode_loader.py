@@ -122,9 +122,7 @@ class DecodeLoader:
         sampler = session.sampler
         if isinstance(sampler, EpochSampler):
             batches = sampler.num_batches(n, self.batch_size, drop_last=self.drop_last)
-            groups = (
-                sampler.batch_rows(n, self.batch_size, i, drop_last=self.drop_last) for i in range(batches)
-            )
+            groups = (sampler.batch_rows(n, self.batch_size, i, drop_last=self.drop_last) for i in range(batches))
         else:
             rng = np.random.default_rng(self.seed + self.epoch * 1_000_003)
             total = n // self.batch_size if self.drop_last else (n + self.batch_size - 1) // self.batch_size
@@ -203,9 +201,7 @@ def _frames_view(dataset, frames, stride):
 
 def _codec_batch(column: str, decoded, plan: DecodePlan) -> dict:
     if isinstance(decoded, list) and decoded and isinstance(decoded[0], dict):
-        batch = {
-            key: np.stack([np.asarray(sample[key]) for sample in decoded], 0) for key in decoded[0]
-        }
+        batch = {key: np.stack([np.asarray(sample[key]) for sample in decoded], 0) for key in decoded[0]}
     else:
         batch = {column: _stack_decoded(decoded, plan)}
     batch["sample_idx"] = np.asarray(plan.record, np.int64)

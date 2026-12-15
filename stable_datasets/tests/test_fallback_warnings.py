@@ -393,5 +393,3 @@ def test_nvcomp_decompression_falls_back_to_the_cpu_with_one_warning(monkeypatch
         for _ in range(3):
             assert volume_codec._gpu_decompress([b"x"], "zstd") is None
     assert len(messages(rec)) == 1 and "nvidia-nvcomp" in messages(rec)[0]
-
-

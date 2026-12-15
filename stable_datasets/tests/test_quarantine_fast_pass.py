@@ -430,7 +430,9 @@ def test_max_corrupt_ratio_stops_materialize(kw, monkeypatch, tmp_path, small_sa
     monkeypatch.setattr(Scrape, "items", [baseline(i % 4) for i in range(10)] + [b"junk"] * 10 + [baseline(1)] * 10)
     canonical = load_dataset(Scrape, split="train", **kw)
     with pytest.raises(CorruptRatioExceeded):
-        canonical.materialize(path=tmp_path / "m", max_side=16, on_error="quarantine", max_corrupt_ratio=0.2, workers=1)
+        canonical.materialize(
+            path=tmp_path / "m", max_side=16, on_error="quarantine", max_corrupt_ratio=0.2, workers=1
+        )
     assert not (tmp_path / "m").exists() and not (tmp_path / "m.tmp").exists()
 
 

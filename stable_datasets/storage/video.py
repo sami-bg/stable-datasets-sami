@@ -273,7 +273,5 @@ class VideoStorage(Storage):
             windows,
         )
         if info is not None:
-            logging.info(
-                f"video decode: codec={session.codec.name} profile={info['profile']} keyint={info['keyint']}"
-            )
+            logging.info(f"video decode: codec={session.codec.name} profile={info['profile']} keyint={info['keyint']}")
         return session

@@ -14,11 +14,13 @@ once, stored on its own, and reused; the canonical cache is never changed.
     fast = ds.materialize("/scratch/cifar-128", max_side=128)                   # a 128 px copy
     fast = ds.materialize("/scratch/cifar-128", storage=ResizedImageStorage(max_side=128))  # the same, as a layout
 
-``ds.materialize(path, **options)`` also takes ``storage=`` (a whole layout, such as ``VolumeStorage(chunk=32)``). A
-dataset that is not built yet is converted straight from the download, so no canonical copy is written first. To let a
-loader's pipeline pick the layout instead, see :doc:`auto_materialize` (``ds.loader(..., materialize="separate")`` or
-``loader.materialize("separate")``). ``storage=`` on a dataset builder is for canonical layouts (``VideoStorage``,
-``VolumeStorage``, ``TileStorage``); ``ResizedImageStorage`` is lossy and is refused there.
+``ds.materialize(path=..., storage=layout, ...)`` also accepts a layout object (``ResizedImageStorage``,
+``VolumeStorage``, ``VideoStorage``, …). The first positional argument is a spec dict, not a path. ``storage.spec(features)``
+builds that dict. Combining ``spec``, ``storage``, and keyword options raises ``TypeError``.
+
+``inplace=True`` rewrites the current Lance store (see the old :doc:`reencode` page). ``storage=`` on a dataset builder
+selects the canonical layout (``VideoStorage``, ``VolumeStorage``, ``TileStorage``). ``ResizedImageStorage`` is lossy and
+is refused as a builder default.
 
 Options are the fields of the codec's prep (``codec.prepare(raw, **opts)``): a bad option fails before any download.
 
@@ -29,7 +31,7 @@ Image      ``max_side`` or ``max_size``, ``quality``, ``restart_interval`` (neve
 Audio      ``sample_rate``, ``mono``, ``dtype`` (``float32``, ``float64``, ``int16``), ``source_rate``
 Series     ``lowpass``, ``highpass`` (with ``fs``), ``order``, ``window``, ``stride``, ``dtype``
 Text       ``tokenizer`` (callable, object with ``encode`` or Hugging Face name), ``max_tokens``, ``add_eos``
-Video      ``codec`` (``h264`` or ``jpeg``), ``preset``, ``fps``, ``short_edge``, ``keyint``, ``crf``, ``profile``, ``quality``, ``canvas``
+Video      ``codec`` (``h264`` or ``jpeg``), ``fps``, ``short_edge_px``, ``keyint``, ``crf``, ``profile`` (``baseline`` or ``high``), ``quality``, ``canvas``
 =========  =============================================================================================
 
 With one media column the options are flat. With several, name the column:
@@ -125,15 +127,12 @@ upscaled) or encode a JPEG a second time. Materialize from the canonical dataset
 -----------------------
 
 Image columns are stored as restart-coded JPEG: a restart marker after every MCU, so any MCU decodes alone. The
-store is an ordinary row store (``ds[i]`` works), and ``ds.loader(...)`` reads it through the planner, so the ``FAST``
-the decode stage (partial-MCU, CPU or CUDA) and the fused view stage apply:
+store is an ordinary row store (``ds[i]`` works). ``ds.decode_loader(...)`` reads partial MCUs through the decode registry
+(see :doc:`decode_loading`).
 
 .. code-block:: python
 
-    loader = fast.loader(256, transforms=Compose(RandomResizedCrop(112), Flip(), Normalize()),
-                         shuffle=True, workers=4, device="cuda")
+    loader = fast.decode_loader(256, shuffle=True, device="cpu")
 
-The image column is a Lance blob column, so the planner addresses each image by its byte offset in the store's own data
-files, with a per-node memory-mapped index (built by the first ``loader`` call): the store takes the image bytes once on
-disk.
-Changing a store that is already on disk, without room for a second copy of it, is :doc:`reencode`.
+The image column is a Lance blob column addressed by byte offsets in the store's data files. Changing a store that is
+already on disk without room for a second copy uses ``materialize(..., inplace=True)`` (see :doc:`reencode`).

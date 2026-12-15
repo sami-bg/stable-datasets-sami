@@ -469,7 +469,9 @@ def test_sibling_run_killed_between_commit_and_next_fragment_resumes(tmp_path):
     )
     assert result.returncode == 77
     assert lance.dataset(str(tmp_path / "tokens.tmp")).count_rows() == 3 * PER_FRAGMENT
-    new = opened(tmp_path / "docs", TOKEN_FEATURES).materialize(inplace=True, into=tmp_path / "tokens", tokenizer=tokenize)
+    new = opened(tmp_path / "docs", TOKEN_FEATURES).materialize(
+        inplace=True, into=tmp_path / "tokens", tokenizer=tokenize
+    )
     assert ids(new) == list(range(ROWS)) and fragments(tmp_path / "tokens") == [PER_FRAGMENT] * FRAGMENTS
 
 

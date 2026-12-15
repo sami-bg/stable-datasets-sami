@@ -179,8 +179,6 @@ def test_flat_open_descriptors_under_a_tight_rlimit_across_many_files(tmp_path):
     assert p.exitcode == 0
 
 
-
-
 def _write_index(root, rows: int) -> RecordIndex:
     fid = np.zeros(rows, np.int64)
     pos = np.arange(rows, dtype=np.int64) * 3
@@ -330,5 +328,3 @@ def test_node_scale_stress_bounded_descriptors_clean_teardown(tmp_path, ranks=8,
     assert mp.active_children() == [] and _open_fds() <= fds_before
     assert abs(_shm_held() - shm_before) < (4 << 20), "the stress leaked /dev/shm"
     assert _shm_leftovers(pids) == [], "the stress left shared-memory segments behind"
-
-

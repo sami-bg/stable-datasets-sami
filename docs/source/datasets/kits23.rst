@@ -55,15 +55,9 @@ Usage Example
     from stable_datasets.images import KiTS23
     from stable_datasets.loading import Foreground
     from stable_datasets.storage import VolumeStorage
-    import stable_datasets.transforms as T
 
     ds = KiTS23(split="train", storage=VolumeStorage(chunk=64, spacing=1.5, compression="zstd"))
-    loader = ds.loader(
-        2,
-        transforms=T.Compose(T.RandomCrop((96, 96, 96), source=["image", "mask"])),
-        sampler=Foreground(classes=[2], p=0.33),
-        shuffle=True,
-    )
+    loader = ds.decode_loader(2, sampler=Foreground(classes=[2], p=0.33), shuffle=True)
 
 See :doc:`../introduction/volume_storage` for the chunked layout.
 
