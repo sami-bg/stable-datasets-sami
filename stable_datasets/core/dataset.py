@@ -443,16 +443,26 @@ class StableDataset:
     ) -> StableDataset:
         """A lossy or task-specific copy of this dataset, made once and reused.
 
+        Signature::
+
+            materialize(spec=None, *, inplace=False, path=None, into=None, storage=None,
+                        free_source=False, overwrite=False, workers=None, on_error="raise",
+                        max_corrupt_ratio=None, **opts)
+
+        The first positional argument is ``spec``, a dict of per-column prep options. It is not a path and not a
+        ``Storage``. A layout object is the keyword ``storage=`` (``ResizedImageStorage``, ``VideoStorage``,
+        ``VolumeStorage``, ...). ``storage.spec(features)`` becomes the spec, so a caller that already holds a layout
+        writes ``ds.materialize(storage=layout, inplace=True)``. ``spec``, ``storage`` and ``**opts`` are three ways to
+        pass the same options; combining two of them raises ``TypeError``.
+
         ``inplace=False`` (the default) writes a new store at ``path`` (None picks a directory next to this dataset's
         cache). ``inplace=True`` rewrites this dataset's own Lance store one fragment at a time, so the disk never
         holds two full copies. ``into`` (only with ``inplace=True``) writes a sibling store instead, and
-        ``free_source=True`` deletes each source fragment once it is converted.
+        ``free_source=True`` deletes each source fragment once it is converted. ``path`` is illegal when
+        ``inplace=True``.
 
-        Options are the codec prep's: flat keywords for one media column (``ds.materialize(max_side=256, path=...)``),
-        or one dict per column (``spec={"image": {...}}``). ``storage=ResizedImageStorage(...)`` /
-        ``VideoStorage(...)`` / ``VolumeStorage(...)`` is the same copy spelled as the layout it is written in.
-        An existing store is reused when its source and options match, and raises ``ValueError`` when they do not
-        unless ``overwrite=True``.
+        Flat keywords cover one media column (``ds.materialize(max_side=256, path=...)``). An existing store is reused
+        when its source and options match, and raises ``ValueError`` when they do not unless ``overwrite=True``.
 
         ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be converted (the latter records them in the
         store's ``quarantine.jsonl``; see :meth:`quarantine_report`); ``max_corrupt_ratio`` aborts when too many fail.

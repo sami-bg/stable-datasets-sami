@@ -195,3 +195,14 @@ def gather(lib, out, blob: np.ndarray | int, off: np.ndarray, length: np.ndarray
             }.get(int(err), f"volume gather failed ({err})")
         )
     return int(err)
+
+
+__all__ = [
+    "MODE_COPY",
+    "MODE_F32_NORM",
+    "MODE_LUT",
+    "GatherSpec",
+    "gather",
+    "native",
+    "zstd_native",
+]

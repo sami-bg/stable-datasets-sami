@@ -4,6 +4,9 @@ A batch goes sampler -> codec units -> byte ranges -> coalesced reads -> decode 
 arrays, decided before any byte is read.
 """
 
+from ..codecs.gpu_jpeg import CanvasPlan, DecodedCanvas
+from ..codecs.nvdec import close_pools
+from ..codecs.video_decode import finish_deferred_h264
 from .collate import collate_samples, collate_values
 from .decode_loader import DecodeLoader, DecodeSession
 from .plan import (
@@ -33,12 +36,14 @@ from .sampling import (
 
 
 __all__ = [
+    "CanvasPlan",
     "ClassBalanced",
     "ClipWindows",
     "DecodeBinding",
     "DecodeLoader",
     "DecodePlan",
     "DecodeSession",
+    "DecodedCanvas",
     "EpochSampler",
     "Foreground",
     "MappedBytes",
@@ -52,9 +57,11 @@ __all__ = [
     "coerce_sampler",
     "collate_samples",
     "collate_values",
+    "close_pools",
     "decode_batch",
     "decode_plan",
     "fetch",
     "fetch_mapped",
+    "finish_deferred_h264",
     "reference_decode",
 ]

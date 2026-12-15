@@ -12,7 +12,8 @@ calls; fast paths (GPU decoders, fused kernels) are checked against them.
 
 from .audio import AudioPrep
 from .base import Codec, Units, cover_grid_or_regions, grid_cover, grid_cover_regions
-from .chunks import Chunks
+from .chunks import Chunks, chunk_boxes
+from .gpu_jpeg import CanvasPlan, DecodedCanvas
 from .image import ImagePrep, image_prep_stats, reset_image_prep_stats
 from .jpeg import (
     DCT_SCALE_DENOM,
@@ -23,11 +24,34 @@ from .jpeg import (
     select_dct_scales,
 )
 from .jpeg_header import JpegHeader, jpeg_header
+from .nvdec import close_pools
 from .prepare import Prep, prep_class, prep_classes
 from .series import SeriesPrep
 from .text import TextPrep
 from .video import H264, JpegFrames, Mp4Clips, VideoPrep, yuv420_to_rgb
-from .volume import VolumeChunks, VolumeData, VolumePrep, load_volume
+from .video_decode import finish_deferred_h264
+from .volume import (
+    _NVCOMP_ALGORITHMS,
+    NVCOMP_ALGORITHMS,
+    VolumeChunks,
+    VolumeData,
+    VolumePrep,
+    load_volume,
+    nvcomp_alignment,
+    nvcomp_available,
+    nvcomp_codec,
+    nvcomp_decode,
+    nvcomp_decode_into,
+)
+from .volume_gather import (
+    MODE_COPY,
+    MODE_F32_NORM,
+    MODE_LUT,
+    GatherSpec,
+    gather,
+    native,
+    zstd_native,
+)
 
 
 _CODECS = {c.name: c for c in (RestartJpeg, Chunks, VolumeChunks, H264, Mp4Clips, JpegFrames)}
@@ -42,14 +66,22 @@ def get(name: str) -> Codec:
 
 __all__ = [
     "AudioPrep",
+    "CanvasPlan",
     "Chunks",
     "Codec",
     "DCT_SCALE_DENOM",
+    "DecodedCanvas",
+    "GatherSpec",
     "H264",
     "ImagePrep",
     "JpegFrames",
     "JpegHeader",
+    "MODE_COPY",
+    "MODE_F32_NORM",
+    "MODE_LUT",
     "Mp4Clips",
+    "NVCOMP_ALGORITHMS",
+    "_NVCOMP_ALGORITHMS",
     "Prep",
     "RestartJpeg",
     "SeriesPrep",
@@ -61,17 +93,28 @@ __all__ = [
     "VolumePrep",
     "VALID_DCT_SCALES",
     "choose_dct_scale",
+    "chunk_boxes",
+    "close_pools",
     "cover_grid_or_regions",
+    "finish_deferred_h264",
+    "gather",
     "get",
     "image_prep_stats",
     "jpeg_header",
     "grid_cover",
     "grid_cover_regions",
     "load_volume",
+    "native",
     "normalize_dct_scale",
+    "nvcomp_alignment",
+    "nvcomp_available",
+    "nvcomp_codec",
+    "nvcomp_decode",
+    "nvcomp_decode_into",
     "prep_class",
     "prep_classes",
     "reset_image_prep_stats",
     "select_dct_scales",
     "yuv420_to_rgb",
+    "zstd_native",
 ]

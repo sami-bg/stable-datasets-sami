@@ -443,12 +443,17 @@ def decode_batch(
     records: Records,
     codec=None,
     reference: bool = False,
+    prepared=None,
 ):
     """Decode ``plan`` from the buffer :func:`fetch` returned.
 
     The registered decoder for ``(codec, signature, device)`` runs when it is available. A missing CUDA decoder falls
     back to the CPU decoder for the same signature, then to :func:`reference_decode`. ``reference=True`` skips the
     registry. Returns the decoder's value (a ``DecodedCanvas`` for the image and video entries) or a list of arrays.
+
+    ``prepared`` is the CPU half of that decoder (a :class:`~stable_datasets.codecs.gpu_jpeg.CanvasPlan` for JPEG, or
+    the object ``entry.prepare`` returned for video) when a worker already built it. It is forwarded to the registered
+    function. The reference decoder does not take one.
     """
     from ..codecs import get
     from ..codecs.registry import codec_signature, ensure_decode_paths, lookup_decode, normalize_device
@@ -460,12 +465,20 @@ def decode_batch(
     buf = np.asarray(raw_bytes, np.uint8)
     starts = piece_starts(plan)
     if reference:
+        if prepared is not None:
+            raise TypeError("reference=True decodes from the plan; it does not take prepared=")
         return reference_decode(plan, binding, buf, starts)
+
+    def _call(fn, dev: str):
+        if prepared is None:
+            return fn(plan, binding, buf, starts, device=dev)
+        return fn(plan, binding, buf, starts, device=dev, prepared=prepared)
+
     dev = normalize_device(device)
     sig = codec_signature(codec)
     entry = lookup_decode(codec.name, sig, dev)
     if entry is not None and entry.is_available():
-        return entry.fn(plan, binding, buf, starts, device=dev)
+        return _call(entry.fn, dev)
     if dev != "cpu":
         cpu = lookup_decode(codec.name, sig, "cpu")
         if cpu is not None and cpu.is_available():
@@ -476,5 +489,7 @@ def decode_batch(
                 f"no {dev} decoder for {codec.name!r} {sig!r}: decoding this batch on the CPU",
                 stacklevel=2,
             )
-            return cpu.fn(plan, binding, buf, starts, device="cpu")
+            return _call(cpu.fn, "cpu")
+    if prepared is not None:
+        raise TypeError(f"no decoder for {codec.name!r} {sig!r} accepts prepared=")
     return reference_decode(plan, binding, buf, starts)

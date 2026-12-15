@@ -143,6 +143,9 @@ def _merge(sample, t0, t1):
     return sample[first], t0[first], np.maximum.reduceat(t1, first)
 
 
+__all__ = ["ReadStats", "SeriesPack", "series_pack"]
+
+
 def series_pack(dataset, column: str) -> SeriesPack:
     """The pack of ``column`` for every physical row of the Lance store ``dataset`` reads (built on first use)."""
     cache = dataset._cache_dir
