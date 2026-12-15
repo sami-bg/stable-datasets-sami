@@ -28,8 +28,12 @@ from stable_datasets.codecs import (
     nvcomp_decode_into,
     zstd_native,
 )
+from stable_datasets.codecs import decompressor as pkg_decompressor
+from stable_datasets.codecs.chunks import _decompressor
 from stable_datasets.codecs.chunks import chunk_boxes as chunk_boxes_chunks
+from stable_datasets.codecs.chunks import decompressor as chunks_decompressor
 from stable_datasets.codecs.volume import chunk_boxes as chunk_boxes_volume
+from stable_datasets.codecs.volume import decompressor as volume_decompressor
 from stable_datasets.codecs.volume_gather import GatherSpec as GatherSpecModule
 from stable_datasets.core.cache import default_processed_cache_dir
 from stable_datasets.core.dataset import StableDataset
@@ -122,6 +126,11 @@ def test_volume_gather_and_nvcomp_names():
     grid = chunk_boxes((4, 6), (2, 4))
     assert chunk_boxes_chunks is chunk_boxes is chunk_boxes_volume
     assert grid.shape == (4, 4)
+    assert pkg_decompressor is chunks_decompressor is volume_decompressor
+    assert _decompressor is chunks_decompressor
+    assert chunks_decompressor("none")(b"\x01\x02") == b"\x01\x02"
+    with pytest.raises(ValueError, match="compression"):
+        chunks_decompressor("not-a-codec")
 
 
 def test_shard_streaming_names():

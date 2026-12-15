@@ -12,7 +12,7 @@ calls; fast paths (GPU decoders, fused kernels) are checked against them.
 
 from .audio import AudioPrep
 from .base import Codec, Units, cover_grid_or_regions, grid_cover, grid_cover_regions
-from .chunks import Chunks, chunk_boxes
+from .chunks import Chunks, chunk_boxes, decompressor
 from .gpu_jpeg import CanvasPlan, DecodedCanvas
 from .image import ImagePrep, image_prep_stats, reset_image_prep_stats
 from .jpeg import (
@@ -95,6 +95,7 @@ __all__ = [
     "choose_dct_scale",
     "chunk_boxes",
     "close_pools",
+    "decompressor",
     "cover_grid_or_regions",
     "finish_deferred_h264",
     "gather",
