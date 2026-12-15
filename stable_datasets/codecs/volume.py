@@ -7,7 +7,8 @@
 
 A volume is ``(D, H, W)`` or ``(C, D, H, W)``. It is cut into a row-major grid of chunks ``(C, cd, ch, cw)`` (edge
 chunks are cut, not padded), each compressed on its own (zstd, lz4, zlib or none), so a crop reads and decompresses
-only the chunks it overlaps. Aligned arrays of one record (an image and its mask) share a grid: unit ``a * n + c``
+only the chunks it overlaps. :func:`stable_datasets.codecs.chunks.chunk_boxes` (also imported here) is that grid.
+Aligned arrays of one record (an image and its mask) share a grid: unit ``a * n + c``
 is chunk ``c`` of array ``a`` of ``n`` chunks, so one plan reads both. ``nibabel`` (NIfTI) and ``pydicom`` (DICOM) are
 optional; ``nvcomp`` optionally decompresses chunks on the GPU (``VolumeChunks(gpu=True)``), else the CPU does.
 """
@@ -317,6 +318,7 @@ def decode_region(chunks: Mapping[int, bytes], meta: Mapping, box, *, allow_miss
 # nvcomp's RAW LZ4 reads the LZ4 block format; the store's lz4 chunks are lz4 frames, so only zstd frames are decoded
 # on the GPU.
 _NVCOMP_ALGORITHMS = {"zstd": "Zstd"}
+NVCOMP_ALGORITHMS = _NVCOMP_ALGORITHMS
 
 
 def nvcomp_available() -> bool:

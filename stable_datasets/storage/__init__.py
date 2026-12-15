@@ -27,14 +27,43 @@ _WHERE = {
     "write_lance": "lance_writer",
 }
 
-__all__ = list(_WHERE)
+# Names that live outside a same-named attribute of a storage submodule. The shard stream and the 1D pack
+# import these from this package.
+_EXTERNAL = {
+    "SeriesPack": ("stable_datasets.storage.series_pack", "SeriesPack"),
+    "ReadStats": ("stable_datasets.storage.series_pack", "ReadStats"),
+    "Formatter": ("stable_datasets.core.formatting", "Formatter"),
+    "ErrorPolicy": ("stable_datasets.core.quarantine", "ErrorPolicy"),
+    "FAILED": ("stable_datasets.core.quarantine", "FAILED"),
+    "report": ("stable_datasets.core.quarantine", "report"),
+    "ShardFile": ("stable_datasets.storage.sources.shards", "ShardFile"),
+    "ShardResolver": ("stable_datasets.storage.sources.shards", "ShardResolver"),
+    "check_digest": ("stable_datasets.storage.sources.shards", "check_digest"),
+    "detect_format": ("stable_datasets.storage.sources.shards", "detect_format"),
+    "MiB": ("stable_datasets.storage.sources._util", "MiB"),
+    "TarFormatError": ("stable_datasets.storage.sources.webdataset", "TarFormatError"),
+    "TarSample": ("stable_datasets.storage.sources.webdataset", "TarSample"),
+    "iter_tar_samples": ("stable_datasets.storage.sources.webdataset", "iter_tar_samples"),
+    "open_tar": ("stable_datasets.storage.sources.webdataset", "open_tar"),
+    "compression_of": ("stable_datasets.storage.sources.webdataset", "compression_of"),
+    "iter_members": ("stable_datasets.storage.sources.webdataset", "iter_members"),
+    "split_name": ("stable_datasets.storage.sources.webdataset", "split_name"),
+    "SourceStats": ("stable_datasets.storage.sources.stats", "SourceStats"),
+}
+
+__all__ = sorted({*_WHERE, *_EXTERNAL, "parquet_shards", "series_pack"})
 
 
 def __getattr__(name):  # lazy: the schema imports VideoStorage before the layout modules can load
-    if name not in _WHERE:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(importlib.import_module(f"{__name__}.{_WHERE[name]}"), name)
+    if name in ("parquet_shards", "series_pack"):
+        return importlib.import_module(f"{__name__}.{name}")
+    if name in _WHERE:
+        return getattr(importlib.import_module(f"{__name__}.{_WHERE[name]}"), name)
+    if name in _EXTERNAL:
+        module, attr = _EXTERNAL[name]
+        return getattr(importlib.import_module(module), attr)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
-    return sorted({*globals(), *_WHERE})
+    return sorted({*globals(), *_WHERE, *_EXTERNAL, "parquet_shards", "series_pack"})

@@ -24,6 +24,7 @@ from tqdm import tqdm
 from ..storage.base import Storage, storage_of
 from . import _uri
 from .cache import (
+    default_processed_cache_dir,
     read_split_manifest,
     split_manifest_name,
 )
@@ -51,7 +52,7 @@ def _default_dest_folder() -> Path:
 
 def _default_processed_cache_dir() -> Path:
     """Default folder where processed datasets are cached."""
-    return Path(os.path.expanduser(_get_cache_dir())) / "processed"
+    return default_processed_cache_dir()
 
 
 class BaseDatasetBuilder:

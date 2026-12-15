@@ -18,6 +18,15 @@ from . import _uri
 from .schema import Features, FeatureType
 
 
+def default_processed_cache_dir() -> Path:
+    """Directory of processed dataset stores: ``<cache>/processed``.
+
+    ``<cache>`` is ``STABLE_DATASETS_CACHE_DIR`` when that variable is set, otherwise ``~/.stable-datasets``.
+    """
+    root = os.environ.get("STABLE_DATASETS_CACHE_DIR", "~/.stable-datasets/")
+    return Path(os.path.expanduser(root)) / "processed"
+
+
 def encode_example(example: dict, features: Features, *, cache_dir: Path | None = None) -> dict:
     """Encode a single example dict into Arrow-compatible values."""
     encoded = {}
