@@ -31,6 +31,20 @@ import numpy as np
 MAX_THREADS = 16
 
 
+def _indexed_cuda_device(device: str) -> str:
+    """``cuda`` or ``cuda`` with no index becomes ``cuda:{idx}`` for ``torch.cuda.set_device`` / streams."""
+    import torch
+
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return str(device)
+    if dev.index is not None:
+        return f"cuda:{dev.index}"
+    if torch.cuda.is_available():
+        return f"cuda:{torch.cuda.current_device()}"
+    return "cuda:0"
+
+
 @dataclass(frozen=True)
 class NvdecJob:
     """One clip: ``data`` the video's MP4 bytes (uint8), ``frames`` the display frames to decode (in clip order),
@@ -87,17 +101,17 @@ class CudaBackend:
     def init_thread(self, device: str) -> None:
         import torch
 
-        torch.cuda.set_device(torch.device(device))
+        torch.cuda.set_device(torch.device(_indexed_cuda_device(device)))
 
     def new_stream(self, device: str):
         import torch
 
-        return torch.cuda.Stream(device=torch.device(device))
+        return torch.cuda.Stream(device=torch.device(_indexed_cuda_device(device)))
 
     def current_stream(self, device: str):
         import torch
 
-        return torch.cuda.current_stream(torch.device(device))
+        return torch.cuda.current_stream(torch.device(_indexed_cuda_device(device)))
 
     def use(self, stream):
         import torch
@@ -117,7 +131,7 @@ class CudaBackend:
         except ImportError:
             backend = contextlib.nullcontext()
         with backend:
-            decoder = VideoDecoder(tensor, device=device, seek_mode="approximate")
+            decoder = VideoDecoder(tensor, device=_indexed_cuda_device(device), seek_mode="approximate")
         return _Decoder(decoder)
 
 
@@ -137,7 +151,7 @@ class NvdecPool:
     """Decodes clips of whole MP4s on up to ``MAX_THREADS`` threads, each with its own stream and decoder."""
 
     def __init__(self, device: str = "cuda", threads: int = MAX_THREADS, backend: Any = None):
-        self.device = str(device)
+        self.device = _indexed_cuda_device(str(device))
         self.threads = max(1, min(int(threads), MAX_THREADS))
         self.backend = CudaBackend() if backend is None else backend
         self._local = threading.local()
@@ -216,7 +230,7 @@ BACKEND: Any = None  # tests replace it with a fake CudaBackend
 
 def get_pool(device: str = "cuda") -> NvdecPool:
     """The process's pool for ``device``, created on first use."""
-    key = str(device)
+    key = _indexed_cuda_device(str(device))
     with _pools_lock:
         pool = _pools.get(key)
         if pool is None or pool.closed:
