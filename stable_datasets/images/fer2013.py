@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder
 
 
 _KAGGLE_URL = "https://www.kaggle.com/c/challenges-in-representation-learning-facial-expression-recognition-challenge"
@@ -74,10 +74,6 @@ class FER2013(BaseDatasetBuilder):
                 (angry, disgust, fear, happy, sad, surprise, neutral), from the ICML 2013 Challenges in Representation
                 Learning Kaggle competition.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:
@@ -90,7 +86,7 @@ class FER2013(BaseDatasetBuilder):
             for name, key in ((Split.TRAIN, "train"), (Split.VALIDATION, "val"), (Split.TEST, "test"))
         ]
 
-    def _generate_examples(self, csv_path, split):
+    def _iter_examples(self, csv_path, split):
         with open(csv_path, newline="") as f:
             reader = csv.reader(f)
             columns = {name.strip(): i for i, name in enumerate(next(reader))}

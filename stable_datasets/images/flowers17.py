@@ -5,7 +5,7 @@ import tarfile
 import scipy.io
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -14,9 +14,9 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class Flowers17(BaseDatasetBuilder):
@@ -63,9 +63,6 @@ class Flowers17(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):
@@ -83,7 +80,7 @@ class Flowers17(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"path_map": path_map, "split": "test"}),
         ]
 
-    def _generate_examples(self, path_map, split):
+    def _iter_examples(self, path_map, split):
         partition = self.config.name[-1]
         split_key = {"train": "trn", "validation": "val", "test": "tst"}[split] + partition
         split_data = scipy.io.loadmat(path_map["splits"])

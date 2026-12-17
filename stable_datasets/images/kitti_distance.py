@@ -5,10 +5,10 @@ import zipfile
 import numpy as np
 from tqdm import tqdm
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 # KITTI object types. Car, Van and Truck count as "vehicles" for this task (VTAB: type index < 3).
@@ -96,10 +96,6 @@ class KITTIDistance(BaseDatasetBuilder):
                     "distance": Value("float32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:
@@ -117,7 +113,7 @@ class KITTIDistance(BaseDatasetBuilder):
             for name, key in ((Split.TRAIN, "train"), (Split.VALIDATION, "val"), (Split.TEST, "test"))
         ]
 
-    def _generate_examples(self, path_map, image_ids, split):
+    def _iter_examples(self, path_map, image_ids, split):
         distances = _read_closest_vehicle_distances(path_map["labels"])
 
         with zipfile.ZipFile(path_map["images"], "r") as archive:

@@ -2,8 +2,8 @@ import tarfile
 
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class STL10(BaseDatasetBuilder):
@@ -37,12 +37,9 @@ class STL10(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the tar.gz archive."""
         with tarfile.open(data_path, "r:gz") as tar:
             if split == "train":

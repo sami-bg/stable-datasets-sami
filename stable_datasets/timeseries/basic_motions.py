@@ -1,4 +1,4 @@
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -8,7 +8,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._uea import UEA_ARCHIVE_CITATION, iter_examples
 
@@ -50,12 +50,8 @@ class BasicMotions(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._CLASSES),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         shape = (self.SEQUENCE_LENGTH, self.NUM_CHANNELS)
         yield from iter_examples(data_path, f"BasicMotions_{split.upper()}.ts", shape, self._CLASSES)

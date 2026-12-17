@@ -3,8 +3,8 @@
 import posixpath
 import zipfile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._imagenet_rgb import to_rgb_bytes
 from ._imagenet_wnids import IN1K_CLASSES, WNID_TO_IDX
@@ -42,13 +42,9 @@ class ImageNetSketch(BaseDatasetBuilder):
                 with fewer than 50 images were augmented by flipping and rotating. It is a test-only
                 benchmark for out-of-domain generalization of ImageNet-1K classifiers.""",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=IN1K_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         # Archive layout: sketch/<wnid>/<name>.JPEG. The 7.6 GB zip is read in place, and entries
         # are sorted so the row order does not depend on how the archive was written.
         with zipfile.ZipFile(data_path, "r") as archive:

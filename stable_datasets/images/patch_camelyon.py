@@ -10,10 +10,10 @@ import h5py
 import numpy as np
 import pandas as pd
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 _ZENODO = "https://zenodo.org/records/2546921/files/camelyonpatch_level_2_split_"
@@ -116,10 +116,6 @@ class PatchCamelyon(BaseDatasetBuilder):
                     "tumor_patch": Value("bool"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:
@@ -143,7 +139,7 @@ class PatchCamelyon(BaseDatasetBuilder):
             for split in self._SPLIT_TAGS
         ]
 
-    def _generate_examples(self, x_path, y_path, meta_path, split):
+    def _iter_examples(self, x_path, y_path, meta_path, split):
         with gzip.open(y_path, "rb") as f, h5py.File(io.BytesIO(f.read()), "r") as h5:
             labels = h5["y"][:].reshape(-1)
         meta = pd.read_csv(meta_path, index_col=0)

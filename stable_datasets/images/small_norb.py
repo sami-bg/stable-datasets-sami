@@ -3,8 +3,17 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import (
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Sequence,
+    Value,
+    Version,
+)
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 def _read_binary_matrix_from_bytes(b: bytes):
@@ -96,13 +105,9 @@ class SmallNORB(BaseDatasetBuilder):
                     "lighting": Value("int32"),
                 }
             ),
-            supervised_keys=("left_image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         images_left, images_right, features = _load_small_norb_from_zip(str(data_path))
 
         for idx in range(len(images_left)):

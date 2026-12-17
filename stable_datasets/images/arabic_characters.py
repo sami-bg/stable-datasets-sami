@@ -4,9 +4,9 @@ from zipfile import ZipFile
 from PIL import Image as PILImage
 from tqdm import tqdm
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class ArabicCharacters(BaseDatasetBuilder):
@@ -50,12 +50,9 @@ class ArabicCharacters(BaseDatasetBuilder):
                            written by 60 participants. The dataset is split into training and test
                            sets, with a balanced distribution across all classes.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=[str(i) for i in range(28)])}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the ZIP archives of images and labels."""
         with ZipFile(data_path, "r") as archive:
             for entry in tqdm(archive.infolist(), desc=f"Processing {split} set"):

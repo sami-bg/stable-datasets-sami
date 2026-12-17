@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -14,9 +14,9 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class PlantVillage(BaseDatasetBuilder):
@@ -103,9 +103,6 @@ class PlantVillage(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     @classmethod
@@ -159,7 +156,7 @@ class PlantVillage(BaseDatasetBuilder):
             raise ValueError(f"PlantVillage split manifest references missing color image: {min(missing)!r}")
         return sorted(members[path] for path in paths)
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown PlantVillage split: {split}")
 

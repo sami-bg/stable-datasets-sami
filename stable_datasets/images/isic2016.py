@@ -5,7 +5,7 @@ import re
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,8 +15,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 _BASE_URL = "https://isic-archive.s3.amazonaws.com/challenges/2016/"
@@ -61,10 +61,6 @@ class ISIC2016(BaseDatasetBuilder):
             features=Features(
                 {"image": Image(), "label": ClassLabel(names=["benign", "malignant"]), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):
@@ -104,7 +100,7 @@ class ISIC2016(BaseDatasetBuilder):
             raise ValueError("ISIC2016 label file is empty.")
         return labels
 
-    def _generate_examples(self, data_path, labels_path, split):
+    def _iter_examples(self, data_path, labels_path, split):
         if split not in (Split.TRAIN, Split.TEST):
             raise ValueError(f"Unknown ISIC2016 split: {split}")
         labels = self._read_labels(labels_path, split)

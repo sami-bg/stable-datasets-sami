@@ -6,9 +6,9 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 _BASE_URL = "http://vision.stanford.edu/Datasets/"
@@ -113,10 +113,6 @@ class Stanford40(BaseDatasetBuilder):
                 "5,532 test images. Images are full-frame RGB, without bounding-box crops."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=list(_CLASS_NAMES))}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):
@@ -157,7 +153,7 @@ class Stanford40(BaseDatasetBuilder):
             raise ValueError("Stanford40 training and test splits overlap")
         return split_files
 
-    def _generate_examples(self, images_path, splits_path, split):
+    def _iter_examples(self, images_path, splits_path, split):
         if split not in ("train", "test"):
             raise ValueError(f"Unknown Stanford40 split: {split!r}")
         with zipfile.ZipFile(splits_path) as splits_archive:

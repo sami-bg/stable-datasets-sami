@@ -2,8 +2,8 @@ import bz2
 
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class USPS(BaseDatasetBuilder):
@@ -39,13 +39,9 @@ class USPS(BaseDatasetBuilder):
                 "following torchvision.datasets.USPS."
             ),
             features=Features({"image": Image(), "label": ClassLabel(num_classes=10)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         with bz2.open(data_path, "rt", encoding="ascii") as stream:
             for index, line in enumerate(stream):
                 fields = line.split()

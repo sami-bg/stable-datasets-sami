@@ -5,9 +5,9 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 KAGGLE_URL = (
@@ -86,13 +86,9 @@ class LC25000(BaseDatasetBuilder):
                     "group_id": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Read the images of one split from the zip. The folder name is the label."""
         groups_path = download(GROUPS_INFO, dest_folder=Path(data_path).parent, progress_bar=False)
         with zipfile.ZipFile(groups_path) as groups_archive:

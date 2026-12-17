@@ -2,9 +2,9 @@ import io
 import tarfile
 from pathlib import Path
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 from ._imagenet_wnids import IN1K_CLASSES
 
@@ -147,9 +147,6 @@ class ImageNet1K(_ImageNetArchiveMixin, BaseDatasetBuilder):
         return DatasetInfo(
             description="ImageNet-1K (ILSVRC2012) train and validation splits.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=self._class_names())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -167,7 +164,7 @@ class ImageNet1K(_ImageNetArchiveMixin, BaseDatasetBuilder):
             ),
         ]
 
-    def _generate_examples(self, split, data_path=None, val_tar=None, devkit_tar_gz=None):
+    def _iter_examples(self, split, data_path=None, val_tar=None, devkit_tar_gz=None):
         label_map = self._label_map()
         if split == "train":
             yield from self._iter_train_examples(Path(data_path), label_map=label_map)
