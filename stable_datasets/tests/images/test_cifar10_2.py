@@ -5,8 +5,8 @@ import pytest
 from PIL import Image as PILImage
 
 from stable_datasets import utils
+from stable_datasets.core.splits import Split
 from stable_datasets.images import CIFAR10_2
-from stable_datasets.splits import Split
 
 
 def test_cifar10_2_public_release(tmp_path: Path):
