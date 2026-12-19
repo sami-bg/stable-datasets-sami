@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets import utils
+from stable_datasets.core import utils
 from stable_datasets.core.splits import Split
 from stable_datasets.images import CIFAR10_2
 
