@@ -56,7 +56,7 @@ class CitrusLeaves(BaseDatasetBuilder):
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Read labeled citrus leaf images from the archive."""
         labels = {name.lower(): index for index, name in enumerate(self.info.features["label"].names)}
 

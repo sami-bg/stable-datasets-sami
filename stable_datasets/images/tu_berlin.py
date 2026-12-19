@@ -64,7 +64,7 @@ class TUBerlin(BaseDatasetBuilder):
             license=self.SOURCE.get("license", None),
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         parquet_file = pq.ParquetFile(data_path)
         progress = tqdm(total=parquet_file.metadata.num_rows, desc=f"Processing {split} split")
 

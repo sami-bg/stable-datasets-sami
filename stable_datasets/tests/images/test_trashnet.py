@@ -60,7 +60,7 @@ def test_trashnet_real_archive_and_dataset(tmp_path):
     for split, expected_counts in SPLIT_COUNTS.items():
         keys = []
         labels = Counter()
-        for key, sample in builder._generate_examples(**generators[split]):
+        for key, sample in builder._iter_examples(**generators[split]):
             assert isinstance(key, str)
             assert key in image_paths
             assert set(sample) == {"image", "label"}
