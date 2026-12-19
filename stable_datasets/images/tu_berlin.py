@@ -59,7 +59,6 @@ class TUBerlin(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=250),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             citation=self.SOURCE["citation"],
             license=self.SOURCE.get("license", None),

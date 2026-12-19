@@ -51,7 +51,6 @@ class CitrusLeaves(BaseDatasetBuilder):
                     "label": ClassLabel(names=["Black spot", "canker", "greening", "healthy"]),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license="CC BY 4.0",
             citation=self.SOURCE["citation"],

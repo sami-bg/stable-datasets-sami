@@ -79,7 +79,6 @@ class TrashNet(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license=self.SOURCE["license"],
             citation=self.SOURCE["citation"],

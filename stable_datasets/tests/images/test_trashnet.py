@@ -27,7 +27,6 @@ def test_trashnet_metadata():
     builder = _builder()
     assert str(TrashNet.VERSION) == "1.0.0"
     assert set(TrashNet.SOURCE["assets"]) == set(SPLIT_COUNTS)
-    assert builder.info.supervised_keys == ("image", "label")
     assert set(builder.info.features) == {"image", "label"}
     assert isinstance(builder.info.features["image"], ImageFeature)
     assert isinstance(builder.info.features["label"], ClassLabel)

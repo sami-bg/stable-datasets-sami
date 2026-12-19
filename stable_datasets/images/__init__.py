@@ -28,6 +28,7 @@ from .cifar100 import CIFAR100
 from .cifar100_c import CIFAR100C
 from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
+from .citrus_leaves import CitrusLeaves
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
 from .coil100 import COIL100
@@ -147,6 +148,7 @@ __all__ = [
     "CIFAR100C",
     "CIFAR100N",
     "CINIC10",
+    "CitrusLeaves",
     "CMUFaces",
     "COIL20",
     "COIL100",
