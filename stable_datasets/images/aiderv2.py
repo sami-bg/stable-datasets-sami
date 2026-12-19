@@ -5,9 +5,9 @@ import zipfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # Label i is entry i here (alphabetical, matching the class folder names).
@@ -85,13 +85,9 @@ class AIDERv2(BaseDatasetBuilder):
                     "label": ClassLabel(names=_AIDERV2_CLASSES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         # Each split is a separate zip, so no split folder needs to be matched. The label comes only
         # from the class folder that directly contains the image, whatever the folders above it
         # are called (e.g. Train/Flood/img (1).jpg or data/Dataset_Images/Train/Flood/img (1).jpg).

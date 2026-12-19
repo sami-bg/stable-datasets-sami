@@ -1,7 +1,7 @@
 import zipfile
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._audio_utils import wav_bytes_to_series
 
@@ -35,12 +35,9 @@ class VocalSet(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         del split
         with zipfile.ZipFile(data_path) as archive:
             for filename in sorted(archive.namelist()):

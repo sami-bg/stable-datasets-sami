@@ -4,10 +4,10 @@ from io import BytesIO
 from PIL import Image as PILImage
 from tqdm import tqdm
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class LFW(BaseDatasetBuilder):
@@ -93,7 +93,7 @@ class LFW(BaseDatasetBuilder):
     def _candidate_splits(self):
         return [Split.TRAIN, Split.TEST]
 
-    def _generate_examples(self, archive_path, pairs_path):
+    def _iter_examples(self, archive_path, pairs_path):
         pairs = self._read_pairs(pairs_path)
         needed = {key for first, second, _ in pairs for key in (first, second)}
 

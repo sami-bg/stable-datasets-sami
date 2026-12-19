@@ -3,7 +3,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -12,8 +12,8 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _MNIST_C_URL = "https://zenodo.org/records/3239543/files/mnist_c.zip?download=1"
@@ -22,7 +22,7 @@ _MNIST_C_URL = "https://zenodo.org/records/3239543/files/mnist_c.zip?download=1"
 class MNISTC(BaseDatasetBuilder):
     """MNIST-C: a corrupted MNIST benchmark for out-of-distribution robustness.
 
-    MNIST-C applies 15 corruptions (noise, blur, affine transforms, digital and
+    MNIST-C applies 15 corruptions (noise, blur, affine distortions, digital and
     weather-like artifacts) to the MNIST train and test sets at a single severity
     per corruption. Each corruption is exposed as a builder config; the
     ``identity`` config is the uncorrupted MNIST reference shipped in the same
@@ -82,13 +82,9 @@ class MNISTC(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=10),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         prefix = f"mnist_c/{self.config.name}/{split}"
         with zipfile.ZipFile(data_path, "r") as archive:
             images = np.load(io.BytesIO(archive.read(f"{prefix}_images.npy")))

@@ -4,10 +4,10 @@ from collections import Counter
 
 from PIL import Image
 
+from stable_datasets.core.schema import ClassLabel
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import download
 from stable_datasets.images import CitrusLeaves
-from stable_datasets.schema import ClassLabel
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import download
 
 
 LABEL_NAMES = ["Black spot", "canker", "greening", "healthy"]
@@ -24,7 +24,6 @@ def test_citrus_leaves_metadata():
     builder = _builder()
     assert str(CitrusLeaves.VERSION) == "1.0.0"
     assert set(CitrusLeaves.SOURCE["assets"]) == set(SPLIT_COUNTS)
-    assert builder.info.supervised_keys == ("image", "label")
     assert set(builder.info.features) == {"image", "label"}
     assert isinstance(builder.info.features["image"], ImageFeature)
     assert isinstance(builder.info.features["label"], ClassLabel)
@@ -49,7 +48,7 @@ def test_citrus_leaves_real_archive_and_dataset(tmp_path):
     for split, expected_counts in SPLIT_COUNTS.items():
         keys = []
         labels = Counter()
-        for key, sample in builder._generate_examples(archive_path, split):
+        for key, sample in builder._iter_examples(archive_path, split):
             assert isinstance(key, str)
             assert key in image_paths
             assert set(sample) == {"image", "label"}

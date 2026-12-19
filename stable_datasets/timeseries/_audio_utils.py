@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.io.wavfile import read as wav_read
 
-from stable_datasets.schema import BuilderConfig
+from stable_datasets.core.schema import BuilderConfig
 
 
 @dataclass
@@ -34,6 +34,15 @@ def wav_bytes_to_series(data: bytes) -> np.ndarray:
     if series.ndim == 1:
         series = series[:, None]
     return series
+
+
+def wav_bytes_to_audio(data: bytes) -> dict:
+    """Decode WAV bytes into an ``Audio`` feature dict ``{"array": [T, C] float32, "sample_rate": int}``."""
+    sr, wav = wav_read(io.BytesIO(data))
+    arr = np.asarray(wav, dtype="float32")
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    return {"array": arr, "sample_rate": int(sr)}
 
 
 def wav_bytes_to_mono(data: bytes) -> tuple[np.ndarray, int]:

@@ -2,7 +2,7 @@ import tarfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -11,8 +11,8 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class FGVCAircraft(BaseDatasetBuilder):
@@ -90,13 +90,9 @@ class FGVCAircraft(BaseDatasetBuilder):
                     "label": ClassLabel(names=class_names),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the tar.gz archive."""
         # Map validation to val for internal tar.gz file structure
         internal_split = "val" if split == "validation" else split

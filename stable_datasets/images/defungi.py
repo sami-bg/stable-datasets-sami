@@ -5,9 +5,9 @@ import re
 import zipfile
 from collections import defaultdict
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _URL = "https://archive.ics.uci.edu/static/public/773/defungi.zip"
@@ -124,13 +124,9 @@ class DeFungi(BaseDatasetBuilder):
                     "split_group": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in _SPLITS:
             raise ValueError(f"Unknown DeFungi split: {split!r}")
         with zipfile.ZipFile(data_path) as archive:

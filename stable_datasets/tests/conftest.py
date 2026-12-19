@@ -19,12 +19,22 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_fallback_warnings():
+    """Each test sees every ``PerformanceWarning`` fallback as new (they are deduplicated per process)."""
+    from stable_datasets.core.fallbacks import reset_fallbacks
+
+    reset_fallbacks()
+    yield
+    reset_fallbacks()
+
+
 def _stable_datasets_cache_dirs():
     """Default cache dirs used by dataset builders (downloads + processed).
 
     Asks the library, so the cleanup follows ``STABLE_DATASETS_CACHE_DIR`` when it is set.
     """
-    from stable_datasets.utils import _default_dest_folder, _default_processed_cache_dir
+    from stable_datasets.core.utils import _default_dest_folder, _default_processed_cache_dir
 
     return [_default_dest_folder(), _default_processed_cache_dir()]
 
@@ -38,7 +48,7 @@ _unreachable_host_skips = []  # (test id, error message)
 
 def _host_unreachable_error(error):
     """The ``HostUnreachableError`` in *error*'s cause chain, if any."""
-    from stable_datasets.utils import HostUnreachableError
+    from stable_datasets.core.utils import HostUnreachableError
 
     seen = set()
     while error is not None and id(error) not in seen:

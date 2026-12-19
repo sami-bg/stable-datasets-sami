@@ -5,7 +5,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -16,7 +16,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class RobotExecutionFailures(BaseDatasetBuilder):
@@ -73,13 +73,9 @@ class RobotExecutionFailures(BaseDatasetBuilder):
                     "sample_id": Value("int32"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split != "train":
             raise ValueError("Robot Execution Failures exposes only the unsplit 'train' collection")
         filename = f"{self.config.name}.data"

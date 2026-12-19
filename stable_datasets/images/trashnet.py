@@ -1,6 +1,6 @@
 import zipfile
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -8,8 +8,8 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 class TrashNet(BaseDatasetBuilder):
@@ -79,7 +79,6 @@ class TrashNet(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license=self.SOURCE["license"],
             citation=self.SOURCE["citation"],
@@ -94,7 +93,7 @@ class TrashNet(BaseDatasetBuilder):
             )
         return generators
 
-    def _generate_examples(self, data_path, split, manifest):
+    def _iter_examples(self, data_path, split, manifest):
         labels = self.info.features["label"]
         with zipfile.ZipFile(data_path) as archive, manifest.open(encoding="utf-8") as entries:
             for line in entries:
