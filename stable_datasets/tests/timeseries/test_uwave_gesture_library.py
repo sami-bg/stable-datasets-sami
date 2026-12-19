@@ -8,7 +8,9 @@ from stable_datasets.timeseries import UWaveGestureLibrary
 def test_uwave_gesture_library_dataset(tmp_path):
     # Test 1: Check the splits and their sizes.
     try:
-        ds = UWaveGestureLibrary(split=None, download_dir=str(tmp_path / "downloads"), processed_cache_dir=str(tmp_path))
+        ds = UWaveGestureLibrary(
+            split=None, download_dir=str(tmp_path / "downloads"), processed_cache_dir=str(tmp_path)
+        )
     except RuntimeError as exc:
         if "Failed to download" in str(exc):
             pytest.skip(f"upstream UWaveGestureLibrary download failed: {exc}")
