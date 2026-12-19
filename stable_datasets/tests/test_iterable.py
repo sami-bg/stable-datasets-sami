@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 
 from stable_datasets.core.cache import write_sharded_arrow_cache
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
 from stable_datasets.core.iterable import StableIterableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
 
 
 def _make_ds(tmp_path, n=20, shard_size_bytes=512, batch_size=5):
