@@ -1,6 +1,6 @@
 from io import BytesIO
 
-import pyarrow.parquet as pq
+import pyarrow.parquet as pq  # noqa: TID251 — HF release is parquet; stream batches without loading whole file
 from PIL import Image as PILImage
 from tqdm import tqdm
 
