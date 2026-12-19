@@ -10,7 +10,6 @@ import pytest
 from PIL import Image as PILImage
 
 from stable_datasets import StableDataset, StableDatasetDict
-from stable_datasets.core import utils
 from stable_datasets.images import FMD, fmd
 from stable_datasets.images.fmd import FMD_CLASS_NAMES
 from stable_datasets.tests.images._contract import (

@@ -11,7 +11,6 @@ import pytest
 from PIL import Image as PILImage
 
 from stable_datasets import StableDataset, StableDatasetDict
-from stable_datasets.core import utils
 from stable_datasets.images import tf_flowers
 from stable_datasets.images.tf_flowers import TFFLOWERS_CLASS_NAMES, TFFlowers
 from stable_datasets.tests.images._contract import (

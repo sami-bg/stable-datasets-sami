@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from stable_datasets.core import utils
-from stable_datasets.core.splits import Split
 from stable_datasets.images import CIFAR10_2
 from stable_datasets.tests.images._contract import (
     assert_cache_reopens_offline,
