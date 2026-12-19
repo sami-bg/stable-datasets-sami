@@ -5,9 +5,9 @@ from collections import Counter
 from PIL import Image
 
 from stable_datasets.images import CitrusLeaves
-from stable_datasets.schema import ClassLabel
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import download
+from stable_datasets.core.schema import ClassLabel
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import download
 
 
 LABEL_NAMES = ["Black spot", "canker", "greening", "healthy"]
