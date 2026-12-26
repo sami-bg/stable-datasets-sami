@@ -3,10 +3,18 @@
 Backed by :class:`~stable_datasets.storage.record_index.RecordIndex` memory-mapped arrays so multi-worker DataLoaders
 share one physical copy of the table across processes with zero per-worker Python dict duplication:
 
-    LookupTable.write(root, group_ids, keys, values)
+    LookupTable.write(root, group_ids, keys, values, vocab=tickers)
     table = LookupTable.open(root)
     exact = table.lookup(q_groups, q_keys, fill_value=np.nan)
     asof = table.lookup_asof(q_groups, q_keys, fill_value=np.nan)
+
+Or build once per node across concurrent threads/processes:
+
+    table = LookupTable.shared(
+        key,
+        lambda dest: LookupTable.write(dest, group_ids, keys, values, vocab=tickers),
+        owner="my_table",
+    )
 
 An optional :class:`Vocab` helper maps string identifiers to compact ``int64`` IDs.
 """
@@ -17,19 +25,36 @@ import json
 import math
 import os
 import shutil
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
-from .record_index import RecordIndex
+from .record_index import RecordIndex, atomic_publish_dir, shared_dir
 
 
 LOOKUP_VERSION = 1
 VOCAB_VERSION = 1
+_LOOKUP_KIND = "lookup_table"
 DuplicatePolicy = Literal["error", "first", "last"]
 _GROUPED_SEARCH_MAX_GROUPS = 2048
+
+
+def _is_current_table(root: str) -> bool:
+    try:
+        with open(f"{root}/meta.json") as f:
+            meta = json.load(f)
+        if meta.get("version") != LOOKUP_VERSION:
+            return False
+        if not (os.path.exists(f"{root}/entries/meta.json") and os.path.exists(f"{root}/groups/meta.json")):
+            return False
+        if meta.get("has_vocab") and not os.path.exists(f"{root}/vocab.json"):
+            return False
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 class LookupTable:
@@ -51,6 +76,8 @@ class LookupTable:
         self._stops = self._groups_index.columns["stop"]
         self.dtype = np.dtype(meta["dtype"])
         self.value_shape = tuple(int(d) for d in meta["value_shape"])
+        vocab_path = Path(self.root) / "vocab.json"
+        self._vocab: Vocab | None = Vocab.open(vocab_path) if vocab_path.exists() else None
 
     @classmethod
     def open(cls, path: str | os.PathLike) -> LookupTable:
@@ -67,9 +94,11 @@ class LookupTable:
         *,
         dtype: str | np.dtype | None = None,
         duplicate: DuplicatePolicy = "error",
+        vocab: Vocab | Sequence[str] | None = None,
         overwrite: bool = False,
     ) -> LookupTable:
-        """Sort ``(group_ids, keys, values)`` by ``(group_id, key)``, write atomically to ``root``, and open it.
+        """Sort ``(group_ids, keys, values)`` by ``(group_id, key)``, stage into a sibling temp dir, publish
+        atomically to ``root``, and return the opened :class:`LookupTable`.
 
         Args:
             root: destination directory.
@@ -79,10 +108,22 @@ class LookupTable:
             dtype: optional numeric dtype to cast ``values`` to (defaults to ``values.dtype``).
             duplicate: how to handle duplicate ``(group_id, key)`` pairs: ``"error"`` (default), ``"first"``, or
                 ``"last"``.
-            overwrite: replace an existing table at ``root`` if ``True``, else raise :class:`FileExistsError`.
+            vocab: optional :class:`Vocab` or sequence of unique token strings written to ``vocab.json`` inside the
+                table directory and loaded automatically onto :attr:`vocab`.
+            overwrite: atomically replace an existing table at ``root`` if ``True``, else raise
+                :class:`FileExistsError`.
         """
         if duplicate not in ("error", "first", "last"):
             raise ValueError(f"duplicate must be 'error', 'first', or 'last', got {duplicate!r}")
+
+        vocab_obj: Vocab | None = None
+        if vocab is not None:
+            if isinstance(vocab, Vocab):
+                vocab_obj = vocab
+            elif isinstance(vocab, str | bytes):
+                raise TypeError("vocab must be a Vocab or sequence of token strings, not str/bytes")
+            else:
+                vocab_obj = Vocab(vocab)
 
         g = np.asarray(group_ids, dtype=np.int64)
         k = np.asarray(keys, dtype=np.int64)
@@ -126,8 +167,7 @@ class LookupTable:
         if dest.exists() and not overwrite:
             raise FileExistsError(f"LookupTable already exists at {dest}; pass overwrite=True to replace")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.parent / f"{dest.name}.tmp.{os.getpid()}"
-        shutil.rmtree(tmp, ignore_errors=True)
+        tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         tmp.mkdir(parents=True)
         try:
             RecordIndex.write(str(tmp / "entries"), [], {"key": k, "value": np.ascontiguousarray(v)})
@@ -136,21 +176,64 @@ class LookupTable:
                 [],
                 {"group_id": uniq_g, "start": starts, "stop": stops},
             )
+            if vocab_obj is not None:
+                Vocab.write(tmp / "vocab.json", vocab_obj.tokens)
             meta = {
                 "version": LOOKUP_VERSION,
+                "kind": _LOOKUP_KIND,
                 "num_entries": int(len(g)),
                 "num_groups": int(len(uniq_g)),
                 "dtype": v.dtype.str,
                 "value_shape": [int(d) for d in v.shape[1:]],
+                "has_vocab": vocab_obj is not None,
             }
             with open(tmp / "meta.json", "w") as f:
                 json.dump(meta, f)
-            if dest.exists():
-                shutil.rmtree(dest)
-            os.rename(tmp, dest)
+            atomic_publish_dir(tmp, dest, overwrite=overwrite)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         return cls(dest)
+
+    @classmethod
+    def shared(
+        cls,
+        key: str,
+        build: Callable[[Path], Any],
+        *,
+        base: str | os.PathLike | None = None,
+        owner: str | None = None,
+        nbytes: int = 0,
+    ) -> LookupTable:
+        """Open a node-shared :class:`LookupTable` named by ``key``, building it once under an exclusive lock if absent.
+
+        ``build(dest: Path)`` must write the table to ``dest`` (typically via ``LookupTable.write(dest, ...)``); any
+        return value from ``build`` is ignored. Concurrent threads and processes on the same node wait on the lock and
+        map the finished table without rebuilding. When ``owner`` is set (e.g. a logical table name), older versions
+        with the same ``owner`` are removed after publishing (passing ``owner=None``, the default, leaves other tables
+        untouched).
+        """
+
+        def _stage_and_publish(root_str: str) -> None:
+            dest = Path(root_str)
+            tmp = dest.parent / f".{dest.name}.stage.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+            try:
+                build(tmp)
+                if not _is_current_table(str(tmp)):
+                    raise RuntimeError(f"LookupTable.shared build callback did not write a valid table to {tmp}")
+                atomic_publish_dir(tmp, dest, overwrite=True)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        root = shared_dir(
+            key,
+            _stage_and_publish,
+            is_current=_is_current_table,
+            nbytes=nbytes,
+            base=base,
+            owner=owner,
+            kind=_LOOKUP_KIND,
+        )
+        return cls(root)
 
     def __getstate__(self):
         return {"root": self.root}
@@ -182,6 +265,11 @@ class LookupTable:
         return self._groups
 
     @property
+    def vocab(self) -> Vocab | None:
+        """Optional owned :class:`Vocab` loaded from ``vocab.json``, or ``None``."""
+        return self._vocab
+
+    @property
     def entries_index(self) -> RecordIndex:
         """Underlying :class:`RecordIndex` holding ``key`` and ``value`` columns."""
         return self._entries
@@ -202,6 +290,19 @@ class LookupTable:
                     f"fill_value cannot be NaN for {self.dtype} LookupTable; pass a {self.dtype}-compatible fill_value"
                 )
 
+    def _find_group_span(self, gid: int) -> tuple[int, int] | None:
+        n_groups = len(self._groups)
+        if n_groups == 0:
+            return None
+        gi = int(np.searchsorted(self._groups, gid))
+        if gi >= n_groups or int(self._groups[gi]) != gid:
+            return None
+        return int(self._starts[gi]), int(self._stops[gi])
+
+    def _search_group_asof(self, lo: int, hi: int, qk_1d: np.ndarray) -> np.ndarray:
+        rel = np.searchsorted(self._keys[lo:hi], qk_1d, side="right") - 1
+        return np.where(rel >= 0, lo + rel, -1)
+
     def _find_asof_1d(self, q_groups: np.ndarray, q_keys: np.ndarray) -> np.ndarray:
         """For each query ``i``, index of the last entry in ``q_groups[i]`` with ``key <= q_keys[i]``, or ``-1``."""
         n = len(q_groups)
@@ -220,9 +321,7 @@ class LookupTable:
         vg = g_pos[vidx]
         if int(vg.min()) == int(vg.max()):
             gi = int(vg[0])
-            lo, hi = int(self._starts[gi]), int(self._stops[gi])
-            rel = np.searchsorted(self._keys[lo:hi], q_keys[vidx], side="right") - 1
-            pos[vidx] = np.where(rel >= 0, lo + rel, -1)
+            pos[vidx] = self._search_group_asof(int(self._starts[gi]), int(self._stops[gi]), q_keys[vidx])
             return pos
 
         order = np.argsort(vg, kind="mergesort")
@@ -237,9 +336,7 @@ class LookupTable:
             run_ends = np.r_[splits, len(vg_s)]
             for s, e in zip(run_starts.tolist(), run_ends.tolist()):
                 gi = int(vg_s[s])
-                lo, hi = int(self._starts[gi]), int(self._stops[gi])
-                rel = np.searchsorted(self._keys[lo:hi], qk_s[s:e], side="right") - 1
-                pos[vidx_s[s:e]] = np.where(rel >= 0, lo + rel, -1)
+                pos[vidx_s[s:e]] = self._search_group_asof(int(self._starts[gi]), int(self._stops[gi]), qk_s[s:e])
             return pos
 
         # Many distinct groups with few queries each: vectorized binary search avoids a Python loop over groups.
@@ -271,6 +368,20 @@ class LookupTable:
         ``group_ids`` and ``keys`` are broadcast together; returns an array of shape ``(*broadcast_shape, *value_shape)``
         filled with ``fill_value`` wherever a group or key is absent.
         """
+        if np.ndim(group_ids) == 0:
+            qk = np.asarray(keys, dtype=np.int64)
+            lead_shape = qk.shape
+            span = self._find_group_span(int(np.asarray(group_ids, dtype=np.int64).item()))
+            if span is None or qk.size == 0:
+                self._validate_fill_value(fill_value)
+                return np.full((*lead_shape, *self.value_shape), fill_value, dtype=self.dtype)
+            qk_1d = qk.reshape(-1)
+            pos = self._search_group_asof(span[0], span[1], qk_1d)
+            hit = pos >= 0
+            if hit.any():
+                hit[hit] &= self._keys[pos[hit]] == qk_1d[hit]
+            return self._gather(pos, hit, lead_shape, fill_value)
+
         qg, qk = np.broadcast_arrays(np.asarray(group_ids, dtype=np.int64), np.asarray(keys, dtype=np.int64))
         lead_shape = qg.shape
         qg_1d, qk_1d = qg.reshape(-1), qk.reshape(-1)
@@ -286,6 +397,16 @@ class LookupTable:
         ``group_ids`` and ``keys`` are broadcast together; returns an array of shape ``(*broadcast_shape, *value_shape)``
         filled with ``fill_value`` when the group is missing or all of its entries have ``stored_key > key``.
         """
+        if np.ndim(group_ids) == 0:
+            qk = np.asarray(keys, dtype=np.int64)
+            lead_shape = qk.shape
+            span = self._find_group_span(int(np.asarray(group_ids, dtype=np.int64).item()))
+            if span is None or qk.size == 0:
+                self._validate_fill_value(fill_value)
+                return np.full((*lead_shape, *self.value_shape), fill_value, dtype=self.dtype)
+            pos = self._search_group_asof(span[0], span[1], qk.reshape(-1))
+            return self._gather(pos, pos >= 0, lead_shape, fill_value)
+
         qg, qk = np.broadcast_arrays(np.asarray(group_ids, dtype=np.int64), np.asarray(keys, dtype=np.int64))
         lead_shape = qg.shape
         pos = self._find_asof_1d(qg.reshape(-1), qk.reshape(-1))
@@ -321,7 +442,7 @@ class Vocab:
         if dest.exists() and not overwrite:
             raise FileExistsError(f"Vocab already exists at {dest}; pass overwrite=True to replace")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
+        tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"version": VOCAB_VERSION, "tokens": list(vocab.tokens)}, f)

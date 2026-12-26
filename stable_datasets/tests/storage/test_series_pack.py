@@ -518,3 +518,53 @@ def test_writer_and_reader_validation_errors(tmp_path):
             w.add_shard(arrays, name="s.bin")
     with pytest.raises(ValueError, match="trailing"):
         SeriesPack.write(tmp_path / "bad_shape", [np.zeros((10, 3), np.float32), np.zeros((10, 4), np.float32)])
+
+
+@pytest.mark.parametrize("compression", [None, "zstd"])
+def test_extra_columns_and_readonly_index_property(tmp_path, compression):
+    s0 = _arrays(n=3, c=4, lengths=[80, 120, 64])
+    s1 = _arrays(n=2, c=4, lengths=[96, 50])
+    day_id = np.array([0, 0, 0, 1, 1], dtype=np.int32)
+    ticker_id = np.array([10, 20, 30, 10, 40], dtype=np.int64)
+    first_row = np.array([0, 5, 12, 0, 3], dtype=np.int32)
+
+    root = tmp_path / f"extra_{compression or 'raw'}"
+    with SeriesPackWriter(root, dtype="float32", compression=compression, chunk_len=32) as w:
+        w.add_shard(s0, name="day0.bin")
+        w.add_shard(s1, name="day1.bin")
+        pack = w.finalize(extra_columns={"day_id": day_id, "ticker_id": ticker_id, "first_row": first_row})
+
+    # pack.index is a clean public read-only property aliasing record_index
+    assert pack.index is pack.record_index
+    with pytest.raises(AttributeError):
+        pack.index = pack.record_index  # type: ignore[misc]
+
+    for target in (pack, SeriesPack.open(root), pickle.loads(pickle.dumps(pack))):
+        assert isinstance(target.index.columns["day_id"], np.memmap)
+        assert not target.index.columns["day_id"].flags.writeable
+        np.testing.assert_array_equal(target.index.columns["day_id"], day_id)
+        np.testing.assert_array_equal(target.index.columns["ticker_id"], ticker_id)
+        np.testing.assert_array_equal(target.index.columns["first_row"], first_row)
+
+    # SeriesPack.write also forwards extra_columns
+    one_shot = SeriesPack.write(
+        tmp_path / f"oneshot_{compression or 'raw'}",
+        s0,
+        compression=compression,
+        chunk_len=32,
+        extra_columns={"day_id": np.array([7, 7, 7], dtype=np.int32)},
+    )
+    np.testing.assert_array_equal(one_shot.index.columns["day_id"], [7, 7, 7])
+
+    # Validation errors for extra_columns
+    for bad_name in ("fid", "pos", "t", "chunk_offsets", "meta", "bad/name", ""):
+        with pytest.raises(ValueError):
+            SeriesPack.write(
+                tmp_path / f"bad_col_{abs(hash(bad_name))}",
+                s0,
+                extra_columns={bad_name: np.zeros(3, np.int64)},
+            )
+    with pytest.raises(ValueError, match="length"):
+        SeriesPack.write(tmp_path / "bad_len", s0, extra_columns={"day_id": np.zeros(2, np.int64)})
+    with pytest.raises(ValueError, match="1D"):
+        SeriesPack.write(tmp_path / "bad_ndim", s0, extra_columns={"day_id": np.zeros((3, 2), np.int64)})

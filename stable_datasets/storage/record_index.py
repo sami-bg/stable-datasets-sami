@@ -25,15 +25,20 @@ and so does a ``Records`` built from it, so spawned workers map the pages too in
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 from loguru import logger as logging
@@ -43,6 +48,80 @@ VERSION = 2
 REMOTE_INDEX = "_index"
 SHM_BASE = "/dev/shm/sds_index"
 DISK_BASE = os.path.expanduser("~/.cache/stable_datasets/index")
+
+_AT_FDCWD = -100
+_RENAME_EXCHANGE = 2
+_LIBC = None
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _thread_lock(path: str) -> threading.Lock:
+    key = os.path.abspath(path)
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = _THREAD_LOCKS[key] = threading.Lock()
+        return lock
+
+
+def _rename_exchange(src: Path, dest: Path) -> bool:
+    """Atomically exchange two existing directories on Linux via ``renameat2(RENAME_EXCHANGE)``."""
+    global _LIBC
+    if sys.platform != "linux":
+        return False
+    if _LIBC is None:
+        try:
+            _LIBC = ctypes.CDLL(None, use_errno=True)
+        except OSError:
+            _LIBC = False
+    if not _LIBC:
+        return False
+    fn = getattr(_LIBC, "renameat2", None)
+    if fn is None:
+        return False
+    rc = fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dest), _RENAME_EXCHANGE)
+    return rc == 0
+
+
+def atomic_publish_dir(src: Path | str, dest: Path | str, *, overwrite: bool = False) -> None:
+    """Atomically publish staged directory ``src`` to ``dest``.
+
+    When ``dest`` does not exist, performs a single ``os.rename``. When ``dest`` already exists and
+    ``overwrite=True``, atomically swaps ``src`` and ``dest`` via Linux ``renameat2(RENAME_EXCHANGE)`` so concurrent
+    readers never observe a missing directory, then deletes the swapped-out old directory (falling back to a sibling
+    backup rename on platforms without ``renameat2``).
+    """
+    src_p, dest_p = Path(src), Path(dest)
+    if not overwrite:
+        try:
+            os.rename(src_p, dest_p)
+        except OSError as e:
+            if e.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR) or dest_p.exists():
+                raise FileExistsError(f"destination already exists at {dest_p}; pass overwrite=True to replace") from e
+            raise
+        return
+
+    try:
+        os.rename(src_p, dest_p)
+        return
+    except OSError as e:
+        if e.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR):
+            raise
+
+    if _rename_exchange(src_p, dest_p):
+        shutil.rmtree(src_p, ignore_errors=True)
+        return
+
+    old = dest_p.parent / f".{dest_p.name}.old.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    os.rename(dest_p, old)
+    try:
+        os.rename(src_p, dest_p)
+    except BaseException:
+        if not dest_p.exists() and old.exists():
+            os.rename(old, dest_p)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def env_base() -> str | None:
@@ -64,6 +143,51 @@ def index_base(nbytes: int) -> str:
             f"({gb(memory_available())}): building it on disk under {DISK_BASE}"
         )
     return DISK_BASE
+
+
+def shared_dir(
+    key: str,
+    build: Callable[[str], None],
+    *,
+    is_current: Callable[[str], bool],
+    nbytes: int = 0,
+    base: str | os.PathLike | None = None,
+    owner: str | None = None,
+    kind: str | None = None,
+) -> str:
+    """Coordinate single-builder creation of a per-node shared directory under ``base`` (or default index base).
+
+    Uses both an in-process lock and cross-process ``fcntl.flock`` on ``<root>.lock`` with a double-check after
+    acquiring the lock, so concurrent threads and processes on a cold start run ``build`` exactly once while peers wait.
+    When ``owner`` is set, older entries of the same ``(owner, kind)`` are removed after publishing.
+    """
+    raw_key = f"{kind}:{key}" if kind else key
+    name = hashlib.sha1(raw_key.encode()).hexdigest()[:16]
+    base_str = None if base is None else os.fspath(base)
+    for b in [base_str] if base_str else [env_base(), SHM_BASE, DISK_BASE]:
+        if b and is_current(f"{b}/{name}"):
+            return f"{b}/{name}"
+    resolved_base = base_str or index_base(nbytes)
+    os.makedirs(resolved_base, exist_ok=True)
+    if nbytes > 0 and shutil.disk_usage(resolved_base).free < 1.1 * nbytes:
+        raise RuntimeError(
+            f"the index needs ~{nbytes / 1e9:.1f} GB; {resolved_base} has "
+            f"{shutil.disk_usage(resolved_base).free / 1e9:.1f} GB free (set $SDS_INDEX_DIR elsewhere)"
+        )
+    root = f"{resolved_base}/{name}"
+    if not is_current(root):
+        with _thread_lock(root), open(f"{root}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not is_current(root):
+                t0 = time.time()
+                build(root)
+                fields: dict[str, object] = {"build_s": round(time.time() - t0, 1), "owner": owner}
+                if kind is not None:
+                    fields["kind"] = kind
+                _add_fields(root, **fields)
+                if owner is not None:
+                    remove_stale(owner, root, kind=kind, extra_bases=(resolved_base,))
+    return root
 
 
 class RecordIndex:
@@ -125,15 +249,16 @@ class RecordIndex:
         columns: Mapping[str, np.ndarray],
         *,
         ragged: tuple[str, np.ndarray, np.ndarray] | None = None,
+        overwrite: bool = False,
         **fields,
     ) -> None:
-        """Write an index to ``root`` (through root.tmp.<pid>, renamed when complete). ``ragged``: (name, offsets
+        """Write an index to ``root`` (staged in a sibling temp dir, published atomically). ``ragged``: (name, offsets
         of rows + 1, values) or (name, offsets, path of a file of the values to move in)."""
         lengths = {len(v) for v in columns.values()}
         if len(lengths) > 1:
             raise ValueError(f"index columns of different lengths: {sorted(lengths)}")
         rows = lengths.pop() if lengths else 0
-        tmp = f"{root}.tmp.{os.getpid()}"
+        tmp = f"{root}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         os.makedirs(tmp)
         try:
             for k, v in columns.items():
@@ -157,7 +282,7 @@ class RecordIndex:
                 meta.update(ragged=name, ragged_dtype=dtype)
             with open(f"{tmp}/meta.json", "w") as f:
                 json.dump(meta, f)
-            os.rename(tmp, root)
+            atomic_publish_dir(tmp, root, overwrite=overwrite)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -219,7 +344,7 @@ class RecordIndex:
         where = dest.rstrip("/")
 
         def build(root: str) -> None:
-            tmp_root = f"{root}.tmp.{os.getpid()}"
+            tmp_root = f"{root}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
             try:
                 fetch_files(dest, members, tmp_root, store=store, storage_options=storage_options)
                 for member in members:
@@ -228,7 +353,7 @@ class RecordIndex:
                 local = {**meta, "files": [f"{where}/{n}" for n in meta["files"]]}
                 with open(f"{tmp_root}/meta.json", "w") as f:
                     json.dump(local, f)
-                os.rename(tmp_root, root)
+                atomic_publish_dir(tmp_root, root, overwrite=True)
             finally:
                 shutil.rmtree(tmp_root, ignore_errors=True)
 
@@ -242,35 +367,20 @@ class RecordIndex:
         """The node's index named by ``key`` (a string that changes whenever the indexed data does): opened if
         present, else ``build(root)`` by the first process to get here while the others wait. ``owner`` (e.g. the
         store's path) marks the index so a new build removes the owner's older ones."""
-        name = hashlib.sha1(key.encode()).hexdigest()[:16]
-        for b in [base] if base else [env_base(), SHM_BASE, DISK_BASE]:
-            if b and _current(f"{b}/{name}"):
-                return cls(f"{b}/{name}")
-        base = base or index_base(nbytes)
-        os.makedirs(base, exist_ok=True)
-        if shutil.disk_usage(base).free < 1.1 * nbytes:
-            raise RuntimeError(
-                f"the index needs ~{nbytes / 1e9:.1f} GB; {base} has "
-                f"{shutil.disk_usage(base).free / 1e9:.1f} GB free (set $SDS_INDEX_DIR elsewhere)"
-            )
-        root = f"{base}/{name}"
-        if not _current(root):
-            with open(f"{root}.lock", "w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                if not _current(root):
-                    shutil.rmtree(root, ignore_errors=True)  # an index of an older format
-                    t0 = time.time()
-                    build(root)
-                    _add_fields(root, build_s=round(time.time() - t0, 1), owner=owner)
-                    if owner is not None:
-                        remove_stale(owner, root)
+
+        def _build_clean(root: str) -> None:
+            shutil.rmtree(root, ignore_errors=True)  # an index of an older format
+            build(root)
+
+        root = shared_dir(key, _build_clean, is_current=_current, nbytes=nbytes, base=base, owner=owner)
         return cls(root)
 
 
 def _current(root: str) -> bool:
     try:
         with open(f"{root}/meta.json") as f:
-            return json.load(f).get("version") == VERSION
+            meta = json.load(f)
+            return meta.get("version") == VERSION and meta.get("kind") is None
     except (OSError, ValueError):
         return False
 
@@ -279,33 +389,43 @@ def _add_fields(root: str, **fields) -> None:
     with open(f"{root}/meta.json") as f:
         meta = json.load(f)
     meta.update(fields)
-    with open(f"{root}/meta.json.tmp", "w") as f:
+    tmp = f"{root}/meta.json.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    with open(tmp, "w") as f:
         json.dump(meta, f)
-    os.replace(f"{root}/meta.json.tmp", f"{root}/meta.json")
+    os.replace(tmp, f"{root}/meta.json")
 
 
-def remove_stale(owner: str, keep: str) -> None:
+def remove_stale(owner: str, keep: str, *, kind: str | None = None, extra_bases: Sequence[str] = ()) -> None:
     """Remove the node's other indexes of ``owner`` (older versions of it), which would otherwise fill /dev/shm."""
-    _remove(lambda o: o == owner, keep)
+    _remove(lambda m: m.get("owner") == owner and m.get("kind") == kind, keep, extra_bases=extra_bases)
 
 
-def remove_owned(prefix: str) -> None:
+def remove_owned(prefix: str, *, kind: str | None = None, extra_bases: Sequence[str] = ()) -> None:
     """Remove every index of the node whose owner starts with ``prefix`` (e.g. a store's directory)."""
-    _remove(lambda o: isinstance(o, str) and o.startswith(prefix), "")
+    _remove(
+        lambda m: isinstance(m.get("owner"), str) and m["owner"].startswith(prefix) and m.get("kind") == kind,
+        "",
+        extra_bases=extra_bases,
+    )
 
 
-def _remove(owned: Callable[[object], bool], keep: str) -> None:
+def _remove(owned: Callable[[Mapping[str, object]], bool], keep: str, *, extra_bases: Sequence[str] = ()) -> None:
     import glob
 
-    for b in {env_base(), SHM_BASE, DISK_BASE} - {None}:
-        for meta in glob.glob(f"{b}/*/meta.json"):
-            root = os.path.dirname(meta)
+    bases = {env_base(), SHM_BASE, DISK_BASE, *extra_bases} - {None, ""}
+    if keep:
+        bases.add(os.path.dirname(os.path.abspath(keep)))
+    for b in bases:
+        for meta_path in glob.glob(f"{b}/*/meta.json"):
+            root = os.path.dirname(meta_path)
             try:
-                with open(meta) as f:
-                    same = owned(json.load(f).get("owner"))
+                with open(meta_path) as f:
+                    same = owned(json.load(f))
             except (OSError, ValueError):
                 continue
             if same and os.path.abspath(root) != os.path.abspath(keep):
                 shutil.rmtree(root, ignore_errors=True)
-                if os.path.exists(f"{root}.lock"):
+                try:
                     os.remove(f"{root}.lock")
+                except FileNotFoundError:
+                    pass

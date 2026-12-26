@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,24 +247,45 @@ class SeriesPackWriter:
             raise ValueError(f"series shape {arr.shape} has trailing {trailing}, expected {self._trailing}")
         return arr
 
-    def finalize(self) -> SeriesPack:
-        """Atomically write ``_index`` and return the opened :class:`SeriesPack`."""
+    def finalize(self, extra_columns: Mapping[str, np.ndarray] | None = None) -> SeriesPack:
+        """Atomically write ``_index`` and return the opened :class:`SeriesPack`.
+
+        Args:
+            extra_columns: optional mapping of column name to 1D per-series array (length equal to total series
+                written, non-colliding with built-in columns ``fid``, ``pos``, ``t``, and ``chunk_offsets``) stored
+                alongside the built-in columns in ``pack.index.columns``.
+        """
         if self._finalized:
             raise RuntimeError("SeriesPackWriter is already finalized")
         if self._dtype is None or self._trailing is None:
             raise ValueError("cannot finalize an empty SeriesPack without specifying dtype and trailing")
 
         index_dir = self.root / "_index"
-        if index_dir.exists():
-            if not self.overwrite:
-                raise FileExistsError(f"SeriesPack index already exists at {index_dir}")
-            shutil.rmtree(index_dir)
+        if index_dir.exists() and not self.overwrite:
+            raise FileExistsError(f"SeriesPack index already exists at {index_dir}")
 
-        columns = {
+        n_series = len(self._lengths)
+        columns: dict[str, np.ndarray] = {
             "fid": np.asarray(self._fids, dtype=np.int32),
             "pos": np.asarray(self._pos, dtype=np.int64),
             "t": np.asarray(self._lengths, dtype=np.int64),
         }
+        if extra_columns is not None:
+            reserved = {"fid", "pos", "t", "chunk_offsets", "chunk_offsets_off", "meta"}
+            for name, values in extra_columns.items():
+                if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+                    raise ValueError(f"invalid extra column name {name!r}")
+                if name in reserved:
+                    raise ValueError(f"extra column {name!r} collides with a built-in SeriesPack index column")
+                arr = np.asarray(values)
+                if arr.ndim != 1:
+                    raise ValueError(f"extra column {name!r} must be 1D, got shape {arr.shape}")
+                if len(arr) != n_series:
+                    raise ValueError(f"extra column {name!r} has length {len(arr)}, expected {n_series}")
+                if arr.dtype.hasobject:
+                    raise ValueError(f"extra column {name!r} cannot have object dtype (must be mmap-friendly)")
+                columns[name] = arr
+
         ragged = None
         meta_fields: dict[str, object] = {
             "dtype": self._dtype.str,
@@ -274,7 +294,7 @@ class SeriesPackWriter:
             "chunk_len": self.chunk_len,
         }
         if self.compression is not None:
-            off = np.empty(len(self._lengths) + 1, dtype=np.int64)
+            off = np.empty(n_series + 1, dtype=np.int64)
             off[0] = 0
             if self._chunk_off_counts:
                 np.cumsum(np.asarray(self._chunk_off_counts, dtype=np.int64), out=off[1:])
@@ -284,7 +304,7 @@ class SeriesPackWriter:
             ragged = ("chunk_offsets", off, vals)
             meta_fields["chunk_layout"] = "channel_first"
 
-        RecordIndex.write(str(index_dir), self._files, columns, ragged=ragged, **meta_fields)
+        RecordIndex.write(str(index_dir), self._files, columns, ragged=ragged, overwrite=self.overwrite, **meta_fields)
         self._finalized = True
         return SeriesPack.open(self.root)
 
@@ -301,7 +321,7 @@ class SeriesPack:
         source: ByteSource | None = None,
         _files: Sequence[str] | None = None,
     ):
-        self.index = index
+        self._index = index
         resolved_dtype = index.meta.get("dtype") if dtype is None else dtype
         if resolved_dtype is None:
             raise ValueError("SeriesPack requires dtype either as an argument or in RecordIndex metadata")
@@ -342,6 +362,7 @@ class SeriesPack:
         level: int | None = None,
         chunk_len: int = 4096,
         shard_name: str | None = None,
+        extra_columns: Mapping[str, np.ndarray] | None = None,
         overwrite: bool = False,
     ) -> SeriesPack:
         """Write a pack to ``root``.
@@ -363,7 +384,7 @@ class SeriesPack:
                     writer.add_shard(shard_series, name=name)
             else:
                 writer.add_shard(series, name=shard_name)
-            return writer.finalize()
+            return writer.finalize(extra_columns=extra_columns)
 
     @classmethod
     def open(
@@ -411,9 +432,14 @@ class SeriesPack:
         return self.trailing[0] if self.trailing else None
 
     @property
+    def index(self) -> RecordIndex:
+        """Underlying node-shared :class:`RecordIndex` (read-only)."""
+        return self._index
+
+    @property
     def record_index(self) -> RecordIndex:
-        """Underlying node-shared :class:`RecordIndex`."""
-        return self.index
+        """Underlying node-shared :class:`RecordIndex` (alias for :attr:`index`)."""
+        return self._index
 
     @property
     def files(self) -> list[str]:
