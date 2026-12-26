@@ -31,7 +31,10 @@ _WHERE = {
 # import these from this package.
 _EXTERNAL = {
     "SeriesPack": ("stable_datasets.storage.series_pack", "SeriesPack"),
+    "SeriesPackWriter": ("stable_datasets.storage.series_pack", "SeriesPackWriter"),
     "ReadStats": ("stable_datasets.storage.series_pack", "ReadStats"),
+    "LookupTable": ("stable_datasets.storage.lookup_table", "LookupTable"),
+    "Vocab": ("stable_datasets.storage.lookup_table", "Vocab"),
     "Formatter": ("stable_datasets.core.formatting", "Formatter"),
     "ErrorPolicy": ("stable_datasets.core.quarantine", "ErrorPolicy"),
     "FAILED": ("stable_datasets.core.quarantine", "FAILED"),
@@ -51,11 +54,11 @@ _EXTERNAL = {
     "SourceStats": ("stable_datasets.storage.sources.stats", "SourceStats"),
 }
 
-__all__ = sorted({*_WHERE, *_EXTERNAL, "parquet_shards", "series_pack"})
+__all__ = sorted({*_WHERE, *_EXTERNAL, "lookup_table", "parquet_shards", "series_pack"})
 
 
 def __getattr__(name):  # lazy: the schema imports VideoStorage before the layout modules can load
-    if name in ("parquet_shards", "series_pack"):
+    if name in ("lookup_table", "parquet_shards", "series_pack"):
         return importlib.import_module(f"{__name__}.{name}")
     if name in _WHERE:
         return getattr(importlib.import_module(f"{__name__}.{_WHERE[name]}"), name)
@@ -66,4 +69,4 @@ def __getattr__(name):  # lazy: the schema imports VideoStorage before the layou
 
 
 def __dir__():
-    return sorted({*globals(), *_WHERE, *_EXTERNAL, "parquet_shards", "series_pack"})
+    return sorted({*globals(), *_WHERE, *_EXTERNAL, "lookup_table", "parquet_shards", "series_pack"})
