@@ -47,18 +47,22 @@ from stable_datasets.storage import (
     FAILED,
     ErrorPolicy,
     Formatter,
+    LookupTable,
     MiB,
     ReadStats,
     SeriesPack,
+    SeriesPackWriter,
     ShardFile,
     ShardResolver,
     TarFormatError,
     TarSample,
+    Vocab,
     check_digest,
     compression_of,
     detect_format,
     iter_members,
     iter_tar_samples,
+    lookup_table,
     open_tar,
     parquet_shards,
     report,
@@ -107,13 +111,17 @@ def test_decode_batch_forwards_prepared(monkeypatch):
 
 
 def test_series_pack_names():
+    from stable_datasets.storage.lookup_table import LookupTable as ModLookup
+    from stable_datasets.storage.lookup_table import Vocab as ModVocab
     from stable_datasets.storage.series_pack import ReadStats as ModStats
     from stable_datasets.storage.series_pack import SeriesPack as ModPack
+    from stable_datasets.storage.series_pack import SeriesPackWriter as ModWriter
     from stable_datasets.storage.series_pack import series_pack
 
     assert series_pack_mod.series_pack is series_pack
     assert callable(series_pack)
-    assert SeriesPack is ModPack and ReadStats is ModStats
+    assert SeriesPack is ModPack and SeriesPackWriter is ModWriter and ReadStats is ModStats
+    assert LookupTable is ModLookup and Vocab is ModVocab and lookup_table.LookupTable is ModLookup
 
 
 def test_volume_gather_and_nvcomp_names():
