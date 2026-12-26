@@ -139,7 +139,7 @@ class SeriesPackWriter:
         chunk_len: int = 4096,
         overwrite: bool = False,
     ) -> None:
-        self.root = Path(root)
+        self.root = Path(os.path.abspath(os.fspath(root)))
         self._explicit_dtype = None if dtype is None else np.dtype(dtype)
         self._dtype = self._explicit_dtype
         self._trailing: tuple[int, ...] | None = None if trailing is None else tuple(int(d) for d in trailing)
@@ -223,7 +223,7 @@ class SeriesPackWriter:
             tmp_path.unlink(missing_ok=True)
 
         self._shard_names.add(shard_name)
-        self._files.append(str(shard_path.resolve()))
+        self._files.append(shard_name)
         self._fids.extend([fid] * len(shard_lengths))
         self._pos.extend(shard_pos)
         self._lengths.extend(shard_lengths)
@@ -292,6 +292,7 @@ class SeriesPackWriter:
             "trailing": list(self._trailing),
             "compression": self.compression,
             "chunk_len": self.chunk_len,
+            "files_base": "..",
         }
         if self.compression is not None:
             off = np.empty(n_series + 1, dtype=np.int64)

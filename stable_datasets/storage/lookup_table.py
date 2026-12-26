@@ -163,8 +163,8 @@ class LookupTable:
             starts = np.zeros(0, dtype=np.int64)
             stops = np.zeros(0, dtype=np.int64)
 
-        dest = Path(root)
-        if dest.exists() and not overwrite:
+        dest = Path(os.path.abspath(os.fspath(root)))
+        if (dest.exists() or dest.is_symlink()) and not overwrite:
             raise FileExistsError(f"LookupTable already exists at {dest}; pass overwrite=True to replace")
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"

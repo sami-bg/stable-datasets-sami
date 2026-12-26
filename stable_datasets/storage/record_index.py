@@ -50,8 +50,9 @@ SHM_BASE = "/dev/shm/sds_index"
 DISK_BASE = os.path.expanduser("~/.cache/stable_datasets/index")
 
 _AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
-_LIBC = None
+_RENAMEAT2 = None
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
 
@@ -65,20 +66,30 @@ def _thread_lock(path: str) -> threading.Lock:
         return lock
 
 
-def _rename_exchange(src: Path, dest: Path) -> bool:
-    """Atomically exchange two existing directories on Linux via ``renameat2(RENAME_EXCHANGE)``."""
-    global _LIBC
+def _get_renameat2():
+    """Return configured ``libc.renameat2`` function pointer on Linux, or ``False`` if unavailable."""
+    global _RENAMEAT2
     if sys.platform != "linux":
         return False
-    if _LIBC is None:
+    if _RENAMEAT2 is None:
         try:
-            _LIBC = ctypes.CDLL(None, use_errno=True)
+            libc = ctypes.CDLL(None, use_errno=True)
+            fn = getattr(libc, "renameat2", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+                fn.restype = ctypes.c_int
+                _RENAMEAT2 = fn
+            else:
+                _RENAMEAT2 = False
         except OSError:
-            _LIBC = False
-    if not _LIBC:
-        return False
-    fn = getattr(_LIBC, "renameat2", None)
-    if fn is None:
+            _RENAMEAT2 = False
+    return _RENAMEAT2
+
+
+def _rename_exchange(src: Path, dest: Path) -> bool:
+    """Atomically exchange two existing directories on Linux via ``renameat2(RENAME_EXCHANGE)``."""
+    fn = _get_renameat2()
+    if not fn:
         return False
     rc = fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dest), _RENAME_EXCHANGE)
     return rc == 0
@@ -87,17 +98,31 @@ def _rename_exchange(src: Path, dest: Path) -> bool:
 def atomic_publish_dir(src: Path | str, dest: Path | str, *, overwrite: bool = False) -> None:
     """Atomically publish staged directory ``src`` to ``dest``.
 
-    When ``dest`` does not exist, performs a single ``os.rename``. When ``dest`` already exists and
-    ``overwrite=True``, atomically swaps ``src`` and ``dest`` via Linux ``renameat2(RENAME_EXCHANGE)`` so concurrent
-    readers never observe a missing directory, then deletes the swapped-out old directory (falling back to a sibling
-    backup rename on platforms without ``renameat2``).
+    When ``dest`` does not exist, publishes in a single rename (using ``renameat2(RENAME_NOREPLACE)`` on Linux when
+    ``overwrite=False`` so an existing empty directory raises :class:`FileExistsError` rather than being silently
+    replaced). When ``dest`` already exists and ``overwrite=True``, atomically swaps ``src`` and ``dest`` via Linux
+    ``renameat2(RENAME_EXCHANGE)`` so concurrent readers never observe a missing directory, then deletes the
+    swapped-out old directory (falling back to a sibling backup rename on platforms without ``renameat2``).
     """
-    src_p, dest_p = Path(src), Path(dest)
+    src_p = Path(os.path.abspath(os.fspath(src)))
+    dest_p = Path(os.path.abspath(os.fspath(dest)))
     if not overwrite:
+        fn = _get_renameat2()
+        if fn:
+            rc = fn(_AT_FDCWD, os.fsencode(src_p), _AT_FDCWD, os.fsencode(dest_p), _RENAME_NOREPLACE)
+            if rc == 0:
+                return
+            err = ctypes.get_errno()
+            if err == errno.EEXIST:
+                raise FileExistsError(f"destination already exists at {dest_p}; pass overwrite=True to replace")
+            if err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+                raise OSError(err, os.strerror(err), os.fspath(src_p), None, os.fspath(dest_p))
+        if dest_p.exists() or dest_p.is_symlink():
+            raise FileExistsError(f"destination already exists at {dest_p}; pass overwrite=True to replace")
         try:
             os.rename(src_p, dest_p)
         except OSError as e:
-            if e.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR) or dest_p.exists():
+            if e.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR) or dest_p.exists() or dest_p.is_symlink():
                 raise FileExistsError(f"destination already exists at {dest_p}; pass overwrite=True to replace") from e
             raise
         return
@@ -190,20 +215,31 @@ def shared_dir(
     return root
 
 
+def _resolve_index_files(root: str, meta: Mapping[str, object]) -> list[str]:
+    files = list(meta["files"])
+    files_base = meta.get("files_base")
+    if not isinstance(files_base, str) or not files_base:
+        return files
+    base_dir = os.path.normpath(os.path.join(root, files_base))
+    return [f if (os.path.isabs(f) or "://" in f) else os.path.normpath(os.path.join(base_dir, f)) for f in files]
+
+
 class RecordIndex:
-    def __init__(self, root: str):
-        with open(f"{root}/meta.json") as f:
+    def __init__(self, root: str | os.PathLike):
+        root_str = os.path.abspath(os.fspath(root))
+        with open(f"{root_str}/meta.json") as f:
             meta = json.load(f)
         if meta.get("version") != VERSION:
-            raise ValueError(f"index {root} has format {meta.get('version')}, expected {VERSION}")
-        self.root, self.meta, self.files = root, meta, meta["files"]
-        self.columns = {k: np.load(f"{root}/{k}.npy", mmap_mode="r") for k in meta["columns"]}
+            raise ValueError(f"index {root_str} has format {meta.get('version')}, expected {VERSION}")
+        self.root, self.meta = root_str, meta
+        self.files = _resolve_index_files(root_str, meta)
+        self.columns = {k: np.load(f"{root_str}/{k}.npy", mmap_mode="r") for k in meta["columns"]}
         self.ragged_name = meta.get("ragged")
         if self.ragged_name:
-            self.ragged_off = np.load(f"{root}/{self.ragged_name}_off.npy", mmap_mode="r")
+            self.ragged_off = np.load(f"{root_str}/{self.ragged_name}_off.npy", mmap_mode="r")
             dtype = np.dtype(meta["ragged_dtype"])
             self.ragged = (
-                np.memmap(f"{root}/{self.ragged_name}.bin", dtype, mode="r")
+                np.memmap(f"{root_str}/{self.ragged_name}.bin", dtype, mode="r")
                 if self.ragged_off[-1]
                 else np.zeros(0, dtype)
             )
@@ -244,7 +280,7 @@ class RecordIndex:
 
     @staticmethod
     def write(
-        root: str,
+        root: str | os.PathLike,
         files: list[str],
         columns: Mapping[str, np.ndarray],
         *,
@@ -258,31 +294,35 @@ class RecordIndex:
         if len(lengths) > 1:
             raise ValueError(f"index columns of different lengths: {sorted(lengths)}")
         rows = lengths.pop() if lengths else 0
-        tmp = f"{root}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-        os.makedirs(tmp)
+        dest = Path(os.path.abspath(os.fspath(root)))
+        if not overwrite and (dest.exists() or dest.is_symlink()):
+            raise FileExistsError(f"RecordIndex already exists at {dest}; pass overwrite=True to replace")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        tmp.mkdir(parents=True)
         try:
             for k, v in columns.items():
-                np.save(f"{tmp}/{k}.npy", np.asarray(v))
+                np.save(tmp / f"{k}.npy", np.asarray(v))
             meta = {"version": VERSION, "rows": int(rows), "files": list(files), "columns": list(columns), **fields}
             if ragged is not None:
                 name, off, values = ragged
                 off = np.asarray(off, np.int64)
                 if len(off) != rows + 1:
                     raise ValueError("ragged offsets need rows + 1 entries")
-                np.save(f"{tmp}/{name}_off.npy", off)
+                np.save(tmp / f"{name}_off.npy", off)
                 if isinstance(values, str | os.PathLike):
                     dtype = meta.get("ragged_dtype")
                     if dtype is None:
                         raise ValueError("a ragged column read from a file needs ragged_dtype=")
-                    shutil.move(os.fspath(values), f"{tmp}/{name}.bin")
+                    shutil.move(os.fspath(values), tmp / f"{name}.bin")
                 else:
                     values = np.ascontiguousarray(values)
-                    values.tofile(f"{tmp}/{name}.bin")
+                    values.tofile(tmp / f"{name}.bin")
                     dtype = values.dtype.str
                 meta.update(ragged=name, ragged_dtype=dtype)
-            with open(f"{tmp}/meta.json", "w") as f:
+            with open(tmp / "meta.json", "w") as f:
                 json.dump(meta, f)
-            atomic_publish_dir(tmp, root, overwrite=overwrite)
+            atomic_publish_dir(tmp, dest, overwrite=overwrite)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -315,7 +355,7 @@ class RecordIndex:
         if self.ragged_name:
             items[f"{REMOTE_INDEX}/{self.ragged_name}_off.npy"] = f"{self.root}/{self.ragged_name}_off.npy"
             items[f"{REMOTE_INDEX}/{self.ragged_name}.bin"] = f"{self.root}/{self.ragged_name}.bin"
-        meta = {k: v for k, v in self.meta.items() if k not in ("owner", "build_s")}
+        meta = {k: v for k, v in self.meta.items() if k not in ("owner", "build_s", "files_base")}
         meta.update(files=names, stage_id=uuid.uuid4().hex)
         items[f"{REMOTE_INDEX}/meta.json"] = json.dumps(meta).encode()
         options.setdefault("commit_last", (f"{REMOTE_INDEX}/meta.json",))
@@ -344,16 +384,18 @@ class RecordIndex:
         where = dest.rstrip("/")
 
         def build(root: str) -> None:
-            tmp_root = f"{root}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+            dest_p = Path(os.path.abspath(root))
+            tmp_root = str(dest_p.parent / f".{dest_p.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
             try:
                 fetch_files(dest, members, tmp_root, store=store, storage_options=storage_options)
                 for member in members:
                     os.replace(f"{tmp_root}/{member}", f"{tmp_root}/{os.path.basename(member)}")
                 shutil.rmtree(f"{tmp_root}/{REMOTE_INDEX}")
-                local = {**meta, "files": [f"{where}/{n}" for n in meta["files"]]}
+                local = {k: v for k, v in meta.items() if k != "files_base"}
+                local["files"] = [f"{where}/{n}" for n in meta["files"]]
                 with open(f"{tmp_root}/meta.json", "w") as f:
                     json.dump(local, f)
-                atomic_publish_dir(tmp_root, root, overwrite=True)
+                atomic_publish_dir(tmp_root, dest_p, overwrite=True)
             finally:
                 shutil.rmtree(tmp_root, ignore_errors=True)
 

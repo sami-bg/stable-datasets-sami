@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 import shutil
 
@@ -13,7 +14,7 @@ from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import DatasetInfo, Features, Series, Value
 from stable_datasets.storage import ReadStats, SeriesPack, SeriesPackWriter
-from stable_datasets.storage.record_index import RecordIndex
+from stable_datasets.storage.record_index import RecordIndex, atomic_publish_dir
 from stable_datasets.storage.rows import RowStorage, write_lance_cache
 from stable_datasets.storage.series_pack import _merge, series_pack
 from stable_datasets.storage.sources import CachedSource, LocalSource, ObjectSource
@@ -568,3 +569,66 @@ def test_extra_columns_and_readonly_index_property(tmp_path, compression):
         SeriesPack.write(tmp_path / "bad_len", s0, extra_columns={"day_id": np.zeros(2, np.int64)})
     with pytest.raises(ValueError, match="1D"):
         SeriesPack.write(tmp_path / "bad_ndim", s0, extra_columns={"day_id": np.zeros((3, 2), np.int64)})
+
+
+@pytest.mark.parametrize("compression", [None, "zstd"])
+def test_staged_and_published_pack_is_relocatable(tmp_path, compression):
+    s0 = _arrays(n=3, c=4, lengths=[90, 120, 64])
+    s1 = _arrays(n=2, c=4, lengths=[110, 80])
+    all_series = s0 + s1
+
+    # Stage a parent store directory containing a SeriesPack, then publish atomically
+    stage_parent = tmp_path / f".store.stage.{compression or 'raw'}"
+    stage_pack = stage_parent / "pack"
+    with SeriesPackWriter(stage_pack, dtype="float32", compression=compression, chunk_len=32) as w:
+        w.add_shard(s0, name="day0.bin")
+        w.add_shard(s1, name="day1.bin")
+        w.finalize()
+
+    # On-disk index meta stores relative shard names (no staging path baked in)
+    raw_meta = json.loads((stage_pack / "_index" / "meta.json").read_text())
+    assert raw_meta["files"] == ["day0.bin", "day1.bin"]
+    assert raw_meta["files_base"] == ".."
+
+    final_parent = tmp_path / f"store_{compression or 'raw'}"
+    atomic_publish_dir(stage_parent, final_parent)
+    assert not stage_parent.exists()
+
+    published_pack_dir = final_parent / "pack"
+    pack = SeriesPack.open(published_pack_dir)
+    expected_files = [str(published_pack_dir / "day0.bin"), str(published_pack_dir / "day1.bin")]
+    assert pack.index.files == expected_files
+    assert pack.files == expected_files
+
+    # Opening directly from pack.index (and unpickled pack.index) reads from the published location
+    rows, starts, length = [0, 3, 4], [10, 20, 5], 40
+    expected = torch.from_numpy(np.stack([all_series[r][s : s + length] for r, s in zip(rows, starts)]))
+    for reopened in (
+        SeriesPack.open(pack.index),
+        SeriesPack.open(pickle.loads(pickle.dumps(pack.index))),
+        SeriesPack.open(published_pack_dir / "_index"),
+    ):
+        got, _ = reopened.read(rows, starts, length)
+        torch.testing.assert_close(got, expected, rtol=0, atol=0)
+
+    # Moving the published directory again still keeps pack.index.files & upload working
+    moved_parent = tmp_path / f"moved_{compression or 'raw'}"
+    shutil.move(str(final_parent), str(moved_parent))
+    moved_pack = SeriesPack.open(moved_parent / "pack")
+    assert moved_pack.index.files == [str(moved_parent / "pack" / "day0.bin"), str(moved_parent / "pack" / "day1.bin")]
+    got_moved, _ = SeriesPack.open(moved_pack.index).read(rows, starts, length)
+    torch.testing.assert_close(got_moved, expected, rtol=0, atol=0)
+
+    # RecordIndex.upload + open_remote also works cleanly on a relocated pack (and strips files_base remotely)
+    obstore = pytest.importorskip("obstore")
+    mem = obstore.store.MemoryStore()
+    moved_pack.index.upload(f"reloc_{compression or 'raw'}", store=mem)
+    remote_idx = RecordIndex.open_remote(f"reloc_{compression or 'raw'}", store=mem)
+    assert "files_base" not in remote_idx.meta
+    assert remote_idx.files == [f"reloc_{compression or 'raw'}/day0.bin", f"reloc_{compression or 'raw'}/day1.bin"]
+    obj_src = ObjectSource(remote_idx.files, store=mem)
+    try:
+        got_remote, _ = SeriesPack.open(remote_idx, source=obj_src).read(rows, starts, length)
+        torch.testing.assert_close(got_remote, expected, rtol=0, atol=0)
+    finally:
+        obj_src.close()
