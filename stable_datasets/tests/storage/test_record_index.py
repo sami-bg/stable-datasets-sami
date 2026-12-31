@@ -1,12 +1,14 @@
+import ctypes
 import json
 import multiprocessing as mp
 import os
+import sys
 
 import numpy as np
 import pytest
 
-from stable_datasets.storage import record_index
-from stable_datasets.storage.record_index import RecordIndex
+from stable_datasets.storage import LookupTable, record_index
+from stable_datasets.storage.record_index import RecordIndex, atomic_publish_dir
 
 
 def _columns(n=10):
@@ -85,3 +87,53 @@ def test_an_index_of_another_format_is_rebuilt(tmp_path, monkeypatch):
         RecordIndex(first.root)
     rebuilt = RecordIndex.shared("k", lambda r: RecordIndex.write(r, [], _columns(5)), 10)
     assert rebuilt.root == first.root and len(rebuilt) == 5
+
+
+def test_renameat2_has_explicit_ctypes_signature():
+    fn = record_index._get_renameat2()
+    if sys.platform == "linux" and fn:
+        assert fn.argtypes == [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        assert fn.restype is ctypes.c_int
+
+
+def test_atomic_publish_dir_overwrite_false_rejects_existing_empty_dir(tmp_path, monkeypatch):
+    # 1. Native path (renameat2 RENAME_NOREPLACE on Linux)
+    dest = tmp_path / "empty_dest"
+    dest.mkdir()
+    src = tmp_path / "src_dir"
+    src.mkdir()
+    (src / "payload.txt").write_text("ok")
+
+    with pytest.raises(FileExistsError):
+        atomic_publish_dir(src, dest, overwrite=False)
+    assert list(dest.iterdir()) == []
+    assert (src / "payload.txt").read_text() == "ok"
+
+    # 2. Fallback path (platforms without renameat2)
+    monkeypatch.setattr(record_index, "_get_renameat2", lambda: False)
+    with pytest.raises(FileExistsError):
+        atomic_publish_dir(src, dest, overwrite=False)
+    assert list(dest.iterdir()) == []
+
+    # 3. RecordIndex.write and LookupTable.write both reject an existing empty directory when overwrite=False
+    with pytest.raises(FileExistsError):
+        RecordIndex.write(dest, [], _columns(2), overwrite=False)
+    with pytest.raises(FileExistsError):
+        LookupTable.write(dest, [0], [1], np.array([1.0], np.float32), overwrite=False)
+    assert list(dest.iterdir()) == []
+
+
+def test_write_handles_trailing_slash_root(tmp_path):
+    root_no_slash = str(tmp_path / "trailing_idx")
+    root_with_slash = f"{root_no_slash}/"
+
+    RecordIndex.write(root_with_slash, ["a", "b"], _columns(4))
+    idx = RecordIndex(root_with_slash)
+    assert idx.root == root_no_slash and len(idx) == 4 and idx.files == ["a", "b"]
+    assert not any(".tmp." in p.name for p in tmp_path.iterdir())
+    assert not any(".tmp." in p.name for p in (tmp_path / "trailing_idx").iterdir())
+
+    # Overwrite with trailing slash also works cleanly
+    RecordIndex.write(root_with_slash, ["c"], _columns(5), overwrite=True)
+    idx2 = RecordIndex(root_with_slash)
+    assert len(idx2) == 5 and idx2.files == ["c"]
